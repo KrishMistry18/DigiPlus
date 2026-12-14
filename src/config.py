@@ -23,6 +23,27 @@ DEFAULT_VENDOR_PRB_SCALE: dict[str, float] = {
 
 
 @dataclass(frozen=True, slots=True)
+class SleepingCellConfig:
+    """Configurable thresholds for Day-1 vs Day-2 sleeping-cell detection."""
+
+    day1_date: str = "2026-12-07"
+    day2_date: str = "2026-12-08"
+
+    # High-confidence thresholds (sustained >= 60 min full-avail zero traffic
+    # with meaningful Day-1 activity on matching UTC intervals).
+    min_consecutive_intervals: int = 12
+    min_baseline_bytes: int = 500_000_000
+    min_baseline_rrc_conn: int = 50
+    min_baseline_call_attempts: int = 50
+    min_baseline_avg_prb: float = 15.0
+
+    # Borderline thresholds (shorter or moderate-baseline candidates).
+    borderline_min_consecutive_intervals: int = 6
+    borderline_min_baseline_bytes: int = 100_000_000
+    borderline_min_baseline_rrc_conn: int = 20
+
+
+@dataclass(frozen=True, slots=True)
 class AppConfig:
     """Application paths, pipeline parameters, and modular business rule settings."""
 
@@ -38,10 +59,12 @@ class AppConfig:
     # Business rule constants (kept modular for downstream phases and change requests)
     bytes_per_gb: int = 1_000_000_000
     interval_seconds: int = 300
+    down_avail_sec_threshold: int = 0
     min_incident_consecutive_intervals: int = 2
     vendor_prb_scale: dict[str, float] = field(
         default_factory=lambda: dict(DEFAULT_VENDOR_PRB_SCALE)
     )
+    sleeping_cell: SleepingCellConfig = field(default_factory=SleepingCellConfig)
 
 
 def configure_logging(level: int = logging.INFO) -> None:
