@@ -35,6 +35,8 @@ export const SleepingCellsPage: React.FC = () => {
     () => searchParams.get("cell") ?? "",
   );
   const [detail, setDetail] = useState<SleepingCellDetailResponse | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailRetryTick, setDetailRetryTick] = useState<number>(0);
   const [zoomToWindow, setZoomToWindow] = useState<boolean>(false);
   const [showMethodology, setShowMethodology] = useState<boolean>(false);
 
@@ -85,18 +87,25 @@ export const SleepingCellsPage: React.FC = () => {
     if (!selectedCellId) return;
     const controller = new AbortController();
     setDetailLoading(true);
+    setDetailError(null);
     void (async () => {
       try {
         const d = await nocApi.getSleepingCellDetail(selectedCellId, controller.signal);
         setDetail(d);
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
+        setDetail(null);
+        setDetailError(
+          err instanceof ApiError
+            ? err.message
+            : `Failed to load detailed evidence for ${selectedCellId}.`,
+        );
       } finally {
         setDetailLoading(false);
       }
     })();
     return () => controller.abort();
-  }, [selectedCellId, refreshTick]);
+  }, [selectedCellId, refreshTick, detailRetryTick]);
 
   const rankedHigh = useMemo(
     () =>
@@ -426,7 +435,13 @@ export const SleepingCellsPage: React.FC = () => {
             </span>
           </div>
 
-          {detailLoading && !detail ? (
+          {detailError ? (
+            <ErrorBanner
+              title={`Evidence Unavailable (${selectedCellId})`}
+              message={detailError}
+              onRetry={() => setDetailRetryTick((t) => t + 1)}
+            />
+          ) : detailLoading && !detail ? (
             <PageSkeleton cards={0} rows={2} />
           ) : detail ? (
             <div className="space-y-4">

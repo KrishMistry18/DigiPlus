@@ -468,6 +468,7 @@ def main() -> None:
 
     if args.benchmark:
         results: list[IngestionResult] = []
+        recorded_runs: list[tuple[Any, ...]] = []
         for worker_count in (1, 4):
             cfg = AppConfig(
                 kpi_csv=args.kpi_csv,
@@ -480,7 +481,41 @@ def main() -> None:
             )
             res = run_ingestion(cfg, reset=True)
             results.append(res)
+            conn = connect_db(args.db_path)
+            try:
+                row = conn.execute(
+                    """
+                    SELECT started_at_utc, finished_at_utc, workers, batch_size,
+                           raw_rows, clean_rows, duplicate_rows, elapsed_sec, rows_per_sec
+                    FROM ingest_runs
+                    ORDER BY run_id DESC
+                    LIMIT 1;
+                    """
+                ).fetchone()
+                if row is not None:
+                    recorded_runs.append(tuple(row))
+            finally:
+                conn.close()
             print_summary(res, label=f"Benchmark ({worker_count} worker(s))")
+
+        # Preserve both fresh-DB runs chronologically in ingest_runs after resetting for pass 2.
+        if len(recorded_runs) > 1:
+            conn = connect_db(args.db_path)
+            try:
+                with conn:
+                    conn.execute("DELETE FROM ingest_runs;")
+                    conn.executemany(
+                        """
+                        INSERT INTO ingest_runs (
+                            started_at_utc, finished_at_utc, workers, batch_size,
+                            raw_rows, clean_rows, duplicate_rows, elapsed_sec, rows_per_sec
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+                        """,
+                        recorded_runs,
+                    )
+            finally:
+                conn.close()
+
         print("\n=== Benchmark Comparison ===")
         for res in results:
             print(

@@ -8,7 +8,7 @@ Technical handover report and production-grade NOC console for processing 48 hou
 
 ## 1. Executive Summary & Key Findings
 
-**Night Shift Handover** ingests out-of-order, duplicate-heavy 5-minute radio access network (RAN) counters via bounded streaming and multiprocessing into a disk-backed WAL-mode SQLite store, computes deterministic traffic, outage/incident, PRB, and sleeping-cell analytics, and serves an interactive dark-themed Streamlit/Plotly NOC console.
+**Night Shift Handover (`NIGHTWATCH — Network Operations Intelligence`)** ingests out-of-order, duplicate-heavy 5-minute radio access network (RAN) counters via bounded streaming and multiprocessing into a disk-backed WAL-mode SQLite store, computes deterministic traffic, outage/incident, PRB, and sleeping-cell analytics, serves a typed read-only **FastAPI** REST API (`backend/`), and powers a primary **React + TypeScript** enterprise NOC console (`frontend/`) alongside a preserved **Streamlit** fallback (`app.py`, tag `v1.0-streamlit`).
 
 - **Data Integrity (R1/R2):** Out of `278,561` streamed KPI rows, `5,467` duplicates were reconciled deterministically by `(cell_id, ts)` using conditional `UPSERT` (`highest ingest_seq wins`), yielding `273,094` clean readings.
 - **Data Dictionary Correction (R7):** Streaming vendor profiling revealed that the provided data dictionary swapped **BRAVO** and **CHARLIE** (`BRAVO` sends percentages `0-100`; `CHARLIE` sends ratios `0-1` requiring `x100` scaling).
@@ -19,15 +19,16 @@ Technical handover report and production-grade NOC console for processing 48 hou
 
 ---
 
-## 2. Dashboard Preview
+## 2. Application Console Overview (`NIGHTWATCH` + Streamlit Fallback)
 
-The Streamlit console (`app.py`) provides five dedicated views styled with a dark NOC palette (navy `#0B1120` background, cyan `#06B6D4` primary accents, green `#22C55E` available, amber `#F59E0B` sleeping/partial, red `#EF4444` down/unplanned, grey `#64748B` missing, slate `#334155` decommissioned):
+The primary **NIGHTWATCH** React + TypeScript console (`frontend/`, served over the 14-endpoint FastAPI backend `backend/`) and preserved **Streamlit** fallback (`app.py`) share a dark NOC palette (navy `#0B1120` background, cyan `#06B6D4` primary accents, green `#22C55E` available, amber `#F59E0B` sleeping/partial, red `#EF4444` down/unplanned, grey `#64748B` missing, slate `#334155` decommissioned):
 
-1. **Network Overview:** Global 48-hour KPI cards (cells, sites, clean readings, traffic in GB/TB, mean PRB, unplanned/planned incidents, sleeping suspects), hourly traffic and PRB trends, Day-1 vs Day-2 comparison, incident breakdown, vendor PRB comparison, top 15 sites, and an automated handover summary.
-2. **Cell Topology:** Interactive logical grid of all `480` registered cells grouped deterministically by Cluster (`CL-01`..`CL-08`) -> Site -> Cell sector (no geographic coordinates exist or are fabricated), a `576`-interval UTC+IST timestamp slider, cluster/vendor/site/state filters, distinct state symbols/counts, hover tooltips, and a 48-hour selected-cell detail view.
-3. **Incident Explorer:** Planned/unplanned counts, Plotly Gantt-style half-open `[start, end)` timeline, classification/cluster/site/time/duration filters, sortable table, maintenance window evidence, and in-memory CSV export.
-4. **Sleeping Cell Analysis:** Ranked high-confidence vs borderline suspects, all `8` detected sleeping/companion windows, interactive suspect selector plotting aligned Day-1 vs Day-2 traffic, summed 5-minute RRC connection observations (explicitly distinguished from unique users), and PRB evidence.
+1. **Network Overview:** Global 48-hour KPI cards (cells, sites, clean readings, traffic in GB/TB, mean PRB, unplanned/planned incidents, sleeping suspects), hourly traffic and PRB trends, Day-1 vs Day-2 delta comparison, clickable incident donut breakdown, vendor PRB comparison, top 15 sites, and an automated handover summary.
+2. **Cell Topology:** Interactive 4×2 cluster logical grid of all `480` registered cells grouped deterministically by Cluster (`CL-01`..`CL-08`) -> Site -> Cell sector (no geographic coordinates exist or are fabricated), a `576`-interval UTC+IST playback bar (`1x`/`2x`/`4x`, jump controls), cluster/vendor/site/state filters, focus/zoom controls, distinct state colors/shapes, hover tooltips, and an Escape-accessible 48-hour cell investigation drawer.
+3. **Incident Explorer:** Planned/unplanned counts, 48h/Day-1/Day-2 Gantt timeline, classification/cluster/site/time/duration filters synced with URL parameters, sortable table, maintenance window evidence drawer, and filtered client-side CSV export.
+4. **Sleeping Cell Analysis:** Ranked high-confidence vs borderline suspects, all `8` detected primary + companion windows, interactive suspect selector plotting aligned Day-1 vs Day-2 traffic, summed 5-minute RRC connection observations (explicitly distinguished from unique users), and PRB evidence.
 5. **Pipeline Health:** Raw/clean/duplicate counts, counter resets, valid vs `NULL` PRB counts, expected (`275,120`) vs observed (`273,094`) active-cell readings accounting for `decommissioned_at`, vendor normalization evidence, and `ingest_runs` throughput history.
+6. **Validation (NIGHTWATCH):** Displays backend-computed `A1`–`A5` metrics alongside honest independent CLI verification commands (`scripts/verify_independent.py`, `pytest`, `npm run typecheck && npm run build`) without executing offline checks automatically on load.
 
 ### Cell-State Precedence Legend (Topology Map)
 
@@ -38,7 +39,7 @@ The Streamlit console (`app.py`) provides five dedicated views styled with a dar
 5. **Partial** (`#FB923C`, triangle): `0 < avail_sec < 300`.
 6. **Available** (`#22C55E`, circle): `avail_sec == 300` and not classified as Sleeping.
 
-> **Preview Note:** Automated live browser screenshot capture via Chrome DevTools was unavailable in this host environment because Chrome remote debugging was not enabled; full multi-view rendering and filter interactions were verified programmatically using `streamlit.testing.v1.AppTest`.
+> **Verification Note:** React TypeScript checks (`tsc -b --noEmit`), Vite production bundling (`npm run build`), `14/14` FastAPI endpoints, and all `5/5` Streamlit fallback views (`streamlit.testing.v1.AppTest`) were verified cleanly; automated headless browser screenshot capture was not run in this environment.
 
 ---
 
@@ -56,7 +57,10 @@ flowchart LR
     TRAF --> ANALYTICS
     INC --> ANALYTICS
     SLEEP --> ANALYTICS
-    ANALYTICS --> DASH["src/dashboard_data.py + app.py (Streamlit & Plotly)"]
+    ANALYTICS --> DATA["src/dashboard_data.py (topology & queries)"]
+    DATA --> API["backend/ (FastAPI REST API, ?mode=ro)"]
+    API --> REACT["frontend/ (NIGHTWATCH React + TS SPA)"]
+    DATA --> FALLBACK["app.py (Preserved Streamlit Fallback)"]
     CSV -.->|"Zero src imports (cross-check oracle)"| VERIFY["scripts/verify_independent.py"]
     ANALYTICS -.->|"Subprocess comparison"| VERIFY
 ```
@@ -65,7 +69,7 @@ flowchart LR
 
 - **Bounded Streaming & Single-Writer SQLite:** `src/ingest.py` streams `data/kpi_5min.csv` in bounded batches (`10,000` rows) with bounded in-flight futures (`8`) so memory stays constant, while a single SQLite writer avoids concurrent write locks.
 - **Deterministic R1/R2 Reconciliation:** Composite primary key `(cell_id, ts)` with `ON CONFLICT(cell_id, ts) DO UPDATE ... WHERE excluded.ingest_seq > kpi_readings.ingest_seq` ensures identical final state regardless of arrival order, worker completion order, or reruns.
-- **Indexed Dashboard Queries & Safe Caching:** `src/dashboard_data.py` opens short-lived per-query connections (never sharing mutable connections across sessions), invalidates `@st.cache_data` via DB + WAL `(mtime_ns, size)` tokens, and uses primary-key point lookups for smooth slider interaction.
+- **Shared Core Analytics & Cache Invalidation:** Both FastAPI (`backend/services.py` via `?mode=ro` URI connections and `RLock`) and Streamlit (`app.py` via `@st.cache_data`) delegate to `src/analytics.py` + `src/dashboard_data.py`, auto-invalidating caches via DB + WAL `(mtime_ns, size)` tokens.
 
 ---
 

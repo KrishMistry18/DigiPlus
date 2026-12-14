@@ -45,7 +45,7 @@ Across Phases 1–7, the repository delivers a deterministic, modular telecom NO
 | `DOC-REPO` | Public Git rules (`.gitignore`, no datasets/DBs committed, line 1 receipt, setup docs) | Mandatory | `.gitignore`, `README.md`, `requirements.txt`, `frontend/package-lock.json` | `git status --ignored`, `README.md` inspection | Working tree clean; datasets/DBs/assets excluded; `README.md` sections 1–3 stale; line 1 placeholder pending | **PARTIAL** | Replace line-1 receipt on final submission (`P1`); align `README.md` sections 1–3 with NIGHTWATCH (`P2`) |
 | `CR-90M` | Locked 90-minute change request (`A6`, `A7`) | Mandatory (Phase 9) | Deferred per Phase 8 constraints | N/A | Intentionally not implemented | **PENDING** | Implement in Phase 9 upon unlock |
 
-**Compliance Summary Counts (16 Audited Items):** `11 PASS` · `2 PARTIAL` · `0 FAIL` · `1 NOT VERIFIED` (`SPEC-DOC`) · `1 PENDING` (`CR-90M`) *(Note: 15 deliverable/engineering items + 1 external spec check = 16 matrix rows).*
+**Compliance Summary Counts (16 Audited Items):** `12 PASS` · `2 PARTIAL` · `0 FAIL` · `1 NOT VERIFIED` (`SPEC-DOC`) · `1 PENDING` (`CR-90M`) *(Note: 15 deliverable/engineering items + 1 external spec check = 16 matrix rows).*
 
 ---
 
