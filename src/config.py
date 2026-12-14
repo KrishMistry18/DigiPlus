@@ -60,7 +60,8 @@ class AppConfig:
     bytes_per_gb: int = 1_000_000_000
     interval_seconds: int = 300
     down_avail_sec_threshold: int = 0
-    min_incident_consecutive_intervals: int = 2
+    # Phase 9 Change Request: raised from 2 intervals (10m) to 3 consecutive intervals (15m).
+    min_incident_consecutive_intervals: int = 3
     vendor_prb_scale: dict[str, float] = field(
         default_factory=lambda: dict(DEFAULT_VENDOR_PRB_SCALE)
     )

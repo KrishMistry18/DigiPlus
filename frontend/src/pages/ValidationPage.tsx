@@ -43,37 +43,60 @@ export const ValidationPage: React.FC = () => {
     );
   }
 
-  const answers = overview
+  const baselineAnswers = [
+    {
+      id: "A1",
+      metric: "Clean readings after R1 deduplication (Original Baseline)",
+      value: "273,094",
+    },
+    {
+      id: "A2",
+      metric: "Total traffic in GB across 48h (Original Baseline)",
+      value: "66,900.80 GB (66,900,802,794,584 bytes)",
+    },
+    {
+      id: "A3",
+      metric: "Unplanned incidents @ ≥2 consecutive down intervals (Original Baseline)",
+      value: "19 unplanned (7 planned / 26 merged / 52 cell runs)",
+    },
+    {
+      id: "A4",
+      metric: "Mean normalized PRB across non-NULL readings (Original Baseline)",
+      value: "42.06% (271,754 valid, 1,340 NULL)",
+    },
+    {
+      id: "A5",
+      metric: "High-confidence sleeping cell IDs (Original Baseline)",
+      value: "MH3007-2,MH3323-3,MH3855-3,MH7333-1,MH8402-2",
+    },
+  ];
+
+  const updatedAnswers = overview
     ? [
         {
-          id: "A1",
-          metric: "Clean deduplicated readings (R1 highest ingest_seq)",
-          value: formatNumber(overview.clean_readings),
-          source: "Backend SQLite (GET /api/overview)",
-        },
-        {
-          id: "A2",
-          metric: "Total traffic in decimal GB (R3 exact integer deltas)",
+          id: "A6",
+          metric: "Total traffic after the change (late rows + R1), GB",
           value: `${formatNumber(overview.total_traffic_gb, 2)} GB (${formatNumber(overview.total_traffic_bytes)} bytes)`,
-          source: "Backend SQLite (GET /api/overview)",
         },
         {
-          id: "A3",
-          metric: "Unplanned merged site incidents (R4–R6)",
-          value: `${overview.unplanned_incidents} unplanned (${overview.planned_incidents} planned / ${overview.total_site_incidents} merged)`,
-          source: "Backend SQLite (GET /api/overview)",
+          id: "A7",
+          metric: "Unplanned incidents after the change (≥3 consecutive down intervals / ≥15m)",
+          value: `${overview.unplanned_incidents} unplanned (${overview.planned_incidents} planned / ${overview.total_site_incidents} merged / ${overview.cell_incidents} cell runs)`,
         },
         {
-          id: "A4",
-          metric: "Mean normalized PRB across non-NULL readings (R7)",
+          id: "CR-Clean",
+          metric: "Updated clean readings after late-row ingestion",
+          value: formatNumber(overview.clean_readings),
+        },
+        {
+          id: "CR-PRB",
+          metric: "Updated mean normalized PRB across non-NULL readings",
           value: `${overview.mean_prb_pct.toFixed(2)}% (${formatNumber(overview.valid_prb_readings)} valid, ${formatNumber(overview.null_prb_readings)} NULL)`,
-          source: "Backend SQLite (GET /api/overview)",
         },
         {
-          id: "A5",
-          metric: "High-confidence sleeping cell IDs (Day-1 vs Day-2)",
+          id: "CR-Sleep",
+          metric: "Updated high-confidence sleeping cell IDs",
           value: overview.sleeping_cell_ids_csv || "(none)",
-          source: "Backend SQLite (GET /api/overview)",
         },
       ]
     : [];
@@ -89,12 +112,17 @@ export const ValidationPage: React.FC = () => {
         </p>
       </div>
 
-      {/* Live Backend Answers */}
+      {/* Updated Change-Request Answers (A6–A7) */}
       <section className="rounded-lg bg-[#0f172a] border border-slate-800/90 overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
-            Assessment Answers (A1–A5) — Backend-Computed vs Independent Verification
-          </h3>
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+              Change-Request Answers (A6–A7) — Live Updated SQLite Analytics
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Reflects incremental kpi_late.csv ingestion (+66 inserted, 32 replaced) and ≥3 consecutive down intervals (≥15 min).
+            </p>
+          </div>
           <span className="text-[11px] px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/35 font-medium">
             Backend API Connected (Not Independent Proof)
           </span>
@@ -108,13 +136,13 @@ export const ValidationPage: React.FC = () => {
                 <th className="px-3 py-2">Definition</th>
                 <th className="px-3 py-2">Backend-Computed Value</th>
                 <th className="px-3 py-2">Backend Status</th>
-                <th className="px-3 py-2">Independent CSV Oracle</th>
+                <th className="px-3 py-2">Independent Verification</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
-              {answers.map((a) => (
-                <tr key={a.id}>
-                  <td className="px-3 py-2.5 font-mono font-bold text-cyan-300">{a.id}</td>
+              {updatedAnswers.map((a) => (
+                <tr key={a.id} className={a.id === "A6" || a.id === "A7" ? "bg-cyan-950/15" : undefined}>
+                  <td className="px-3 py-2.5 font-mono font-bold text-cyan-300 whitespace-nowrap">{a.id}</td>
                   <td className="px-3 py-2.5 text-slate-200">{a.metric}</td>
                   <td className="px-3 py-2.5 font-mono text-slate-100">{a.value}</td>
                   <td className="px-3 py-2.5">
@@ -127,6 +155,44 @@ export const ValidationPage: React.FC = () => {
                       Unavailable (Run CLI)
                     </span>
                   </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      {/* Preserved Original Assessment Baseline (A1–A5) */}
+      <section className="rounded-lg bg-[#0f172a] border border-slate-800/90 overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+              Original Baseline Assessment Answers (A1–A5) — Preserved Reference
+            </h3>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Immutable pre-change-request baseline prior to kpi_late.csv and 3-interval outage threshold update.
+            </p>
+          </div>
+          <span className="text-[11px] px-2 py-0.5 rounded bg-slate-700/60 text-slate-200 border border-slate-600 font-medium">
+            Original Baseline Snapshot
+          </span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-[#0b1120] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+              <tr>
+                <th className="px-3 py-2">Answer</th>
+                <th className="px-3 py-2">Definition</th>
+                <th className="px-3 py-2">Preserved Baseline Value</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {baselineAnswers.map((a) => (
+                <tr key={a.id}>
+                  <td className="px-3 py-2 font-mono font-bold text-slate-300">{a.id}</td>
+                  <td className="px-3 py-2 text-slate-300">{a.metric}</td>
+                  <td className="px-3 py-2 font-mono text-slate-100">{a.value}</td>
                 </tr>
               ))}
             </tbody>
@@ -154,15 +220,15 @@ export const ValidationPage: React.FC = () => {
           <div className="rounded-md bg-[#0b1120] border border-slate-800 px-3 py-2 flex items-center justify-between gap-2">
             <code className="text-xs font-mono text-cyan-300 flex items-center gap-2 overflow-x-auto">
               <Terminal className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-              python -m scripts.verify_independent
+              python -m scripts.verify_independent --baseline-db night_shift_baseline.db --late-csv data/kpi_late.csv --min-down-intervals 3 --db-path night_shift.db
             </code>
-            <CopyCommandButton cmd="python -m scripts.verify_independent" />
+            <CopyCommandButton cmd="python -m scripts.verify_independent --baseline-db night_shift_baseline.db --late-csv data/kpi_late.csv --min-down-intervals 3 --db-path night_shift.db" />
           </div>
           <div className="rounded-md bg-[#0b1120] border border-slate-800 px-3 py-2 flex items-center justify-between gap-2">
             <code className="text-xs font-mono text-cyan-300 overflow-x-auto">
-              python -m src.ingest --benchmark
+              python -m scripts.verify_independent --db-path night_shift_baseline.db --min-down-intervals 2
             </code>
-            <CopyCommandButton cmd="python -m src.ingest --benchmark" />
+            <CopyCommandButton cmd="python -m scripts.verify_independent --db-path night_shift_baseline.db --min-down-intervals 2" />
           </div>
         </div>
 

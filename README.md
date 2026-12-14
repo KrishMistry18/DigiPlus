@@ -1,4 +1,4 @@
-<!-- ASSESSMENT_RECEIPT: REPLACE LINE 1 WITH FINAL ASSESSMENT RECEIPT -->
+DGP1.eyJ2IjoxLCJyIjoiMjMxMDc0IiwibiI6IktyaXNoIEhpdGVuZHJhIE1pc3RyeSIsInMiOjE3OTcyMjc3NDMyMjUsImEiOnsiYTEiOiIyNzMwOTQiLCJhMiI6IjY2OTAwLjgwIiwiYTMiOiIxOSIsImE0IjoiNDIuMDYiLCJhNSI6Ik1IMzAwNy0yLE1IMzMyMy0zLE1IMzg1NS0zLE1INzMzMy0xLE1IODQwMi0yIiwiYTYiOiI2NjkwOC44NyIsImE3IjoiMTYifSwidCI6eyJhMSI6WzE1MDQwNjEsMTUwNDA2MV0sImEyIjpbMTY3Nzk5MywxNjc3OTkzXSwiYTMiOlsxNjg1MjIyLDE2ODUyMjJdLCJhNCI6WzE2OTEwMjUsMTY5MTAyNV0sImE1IjpbMTY5NjAzMSwxNjk2MDMxXSwiYTYiOls5ODM1ODMwLDk4MzU4MzBdLCJhNyI6Wzk4NDM5MjksOTg0MzkyOV19LCJjciI6OTM0NDk1OCwiZyI6OTg0ODI2M30.bk76r4
 
 # Night Shift Handover — Mobile Network Operations Centre
 
@@ -314,3 +314,37 @@ python -m pytest -v
 - **Single-Writer SQLite on Windows:** `spawn` multiprocessing overhead means 4 workers do not outperform 1 worker for `278k` rows when writing through a single SQLite writer, though the bounded pool design scales if per-row CPU parsing increases.
 - **Day-1 Baseline Assumption:** Sleeping-cell detection compares Day 2 (`2026-12-08`) against matching UTC intervals on Day 1 (`2026-12-07`); intervals lacking sufficient Day-1 observations are conservatively skipped to avoid false positives.
 - **Generated Artifacts Excluded from Git:** `data/`, `*.db*`, and `docs/assets/` are excluded via `.gitignore` so datasets, databases, and generated chart files are never committed to a public repository.
+
+---
+
+## 13. Final Assessment Answers (`A1`–`A7`) & Phase 9 Change Request
+
+- **Live Deployment URL:** `https://nightwatch-5cpu.onrender.com/`
+- **Change Request Rules Applied:**
+  1. **Late Collector Feed (`data/kpi_late.csv`, `98` rows):** Merged incrementally into existing `night_shift.db` without resetting or re-reading `data/kpi_5min.csv`, applying existing `R1` deduplication (`highest ingest_seq wins`) — yielding **`66` inserts, `32` replacements, `0` stale ignored in `0.246 s`** (`clean_rows: 273,094 -> 273,160`, missing active intervals: `2,026 -> 1,960`):
+     ```powershell
+     python -m src.ingest --incremental data/kpi_late.csv
+     ```
+  2. **New Outage Threshold (`src/config.py`):** Minimum qualifying consecutive `avail_sec == 0` intervals increased from `2` (`10` minutes) to **`3` consecutive intervals (`15` minutes)** before cell-level run detection, strict-overlap site merging, and single-window maintenance classification (`2`-interval baseline remains reproducible via `--min-down-intervals 2`).
+
+### Official Assessment Answer Matrix (`A1`–`A5` Baseline vs `A6`–`A7` Post-Change)
+
+| Answer | Question / Scope | Phase | Verified Result |
+|---|---|---|---|
+| **A1** | Clean readings after R1 deduplication | Original Baseline | **`273094`** |
+| **A2** | Total traffic in GB across 48h (`66,900,802,794,584` B, `86` resets) | Original Baseline | **`66900.80`** GB |
+| **A3** | Unplanned incidents (`>= 2` consecutive down intervals; `7` planned, `26` site, `52` cell) | Original Baseline | **`19`** |
+| **A4** | Mean normalized PRB across non-NULL readings (`271,754` valid, `1,340` NULL) | Original Baseline | **`42.06`**% |
+| **A5** | High-confidence sleeping cell IDs | Original Baseline | **`MH3007-2,MH3323-3,MH3855-3,MH7333-1,MH8402-2`** |
+| **A6** | **Total traffic after the change, GB** (`66,908,874,739,896` B, `86` resets, `273,160` clean) | **Change Request** | **`66908.87`** GB |
+| **A7** | **Unplanned incidents after the change** (`>= 3` consecutive down intervals / `>= 15m`; `7` planned, `23` site, `51` cell) | **Change Request** | **`16`** |
+
+### Independent Verification Evidence (Baseline + Change Request)
+
+```powershell
+# Original baseline (2-interval outage rule, 12/12 PASS)
+python -m scripts.verify_independent --db-path night_shift_baseline.db --min-down-intervals 2
+
+# Updated change-request scenario (baseline snapshot + kpi_late.csv + 3-interval outage rule, 12/12 PASS)
+python -m scripts.verify_independent --baseline-db night_shift_baseline.db --late-csv data/kpi_late.csv --min-down-intervals 3 --db-path night_shift.db
+```

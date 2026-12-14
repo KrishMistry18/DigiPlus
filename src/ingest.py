@@ -73,6 +73,21 @@ class IngestionResult:
     vendor_profiles: dict[str, VendorProfile]
 
 
+@dataclass(frozen=True, slots=True)
+class IncrementalIngestionResult:
+    """Summary metrics produced by an incremental late-row ingestion run."""
+
+    late_rows_received: int
+    inserted_rows: int
+    replaced_rows: int
+    ignored_stale_rows: int
+    clean_rows_before: int
+    clean_rows_after: int
+    missing_active_before: int
+    missing_active_after: int
+    elapsed_sec: float
+
+
 def parse_utc_timestamp(ts_str: str) -> str:
     """Parse an ISO-8601 timestamp with timezone/Z and normalize to UTC ISO string."""
     raw = ts_str.strip()
@@ -172,8 +187,10 @@ def _empty_vendor_acc() -> dict[str, Any]:
     }
 
 
-def parse_kpi_batch(
+def _parse_kpi_batch_with_maps(
     batch: list[dict[str, str]],
+    vendor_map: dict[str, str],
+    vendor_prb_scale: dict[str, float],
 ) -> tuple[list[KpiRowTuple], dict[str, dict[str, Any]]]:
     """Parse, validate, and normalize a bounded batch of raw KPI CSV rows."""
     parsed: list[KpiRowTuple] = []
@@ -181,11 +198,11 @@ def parse_kpi_batch(
 
     for rec in batch:
         cell_id = rec["cell_id"].strip()
-        vendor = _WORKER_VENDOR_MAP.get(cell_id)
+        vendor = vendor_map.get(cell_id)
         if vendor is None:
             raise ValueError(f"Unknown cell_id {cell_id!r} absent from cells metadata")
 
-        scale = _WORKER_PRB_SCALE.get(vendor)
+        scale = vendor_prb_scale.get(vendor)
         if scale is None:
             raise ValueError(f"No PRB scale configured for vendor {vendor!r}")
 
@@ -243,6 +260,13 @@ def parse_kpi_batch(
         )
 
     return parsed, stats
+
+
+def parse_kpi_batch(
+    batch: list[dict[str, str]],
+) -> tuple[list[KpiRowTuple], dict[str, dict[str, Any]]]:
+    """Parse, validate, and normalize a bounded batch using worker-local lookup maps."""
+    return _parse_kpi_batch_with_maps(batch, _WORKER_VENDOR_MAP, _WORKER_PRB_SCALE)
 
 
 def _merge_vendor_stats(
@@ -417,6 +441,168 @@ def run_ingestion(config: AppConfig, *, reset: bool = False) -> IngestionResult:
         conn.close()
 
 
+def _count_missing_active_readings(conn: Any, *, interval_seconds: int = 300) -> int:
+    """Count missing active-cell 5-minute intervals over the feed span (decomm-aware)."""
+    bounds = conn.execute(
+        "SELECT MIN(ts) AS min_ts, MAX(ts) AS max_ts FROM kpi_readings;"
+    ).fetchone()
+    if not bounds or bounds["min_ts"] is None or bounds["max_ts"] is None:
+        return 0
+
+    from datetime import timedelta
+
+    cur = datetime.fromisoformat(str(bounds["min_ts"]).replace("Z", "+00:00")).astimezone(timezone.utc)
+    end = datetime.fromisoformat(str(bounds["max_ts"]).replace("Z", "+00:00")).astimezone(timezone.utc)
+    step = timedelta(seconds=interval_seconds)
+    timestamps: list[str] = []
+    while cur <= end:
+        timestamps.append(cur.strftime("%Y-%m-%dT%H:%M:%SZ"))
+        cur += step
+
+    cell_rows = conn.execute("SELECT decommissioned_at FROM cells;").fetchall()
+    expected_active = 0
+    for c in cell_rows:
+        decomm = c["decommissioned_at"]
+        if decomm is None:
+            expected_active += len(timestamps)
+        else:
+            expected_active += sum(1 for ts in timestamps if ts < decomm)
+
+    observed_active = int(
+        conn.execute(
+            """
+            SELECT COUNT(*) AS cnt
+            FROM kpi_readings k
+            JOIN cells c ON c.cell_id = k.cell_id
+            WHERE c.decommissioned_at IS NULL OR k.ts < c.decommissioned_at;
+            """
+        ).fetchone()["cnt"]
+    )
+    return max(0, expected_active - observed_active)
+
+
+def ingest_incremental_csv(
+    config: AppConfig,
+    *,
+    late_csv: Path,
+) -> IncrementalIngestionResult:
+    """Incrementally merge late-arriving KPI readings into an existing SQLite DB using R1.
+
+    Does NOT reset the database, does NOT re-read kpi_5min.csv, and preserves ingest_runs history.
+    """
+    if not late_csv.exists():
+        raise FileNotFoundError(f"Late KPI CSV not found: {late_csv}")
+    if not config.db_path.exists():
+        raise FileNotFoundError(
+            f"Existing SQLite database not found: {config.db_path}. "
+            "Run baseline ingestion before incremental late ingestion."
+        )
+
+    from src.db import UPSERT_KPI_SQL
+
+    t0 = time.perf_counter()
+    conn = connect_db(config.db_path)
+    try:
+        cell_rows = conn.execute("SELECT cell_id, vendor FROM cells;").fetchall()
+        if not cell_rows:
+            raise RuntimeError(
+                "cells metadata table is empty; initialize baseline database first."
+            )
+        vendor_map = {str(r["cell_id"]): str(r["vendor"]) for r in cell_rows}
+
+        clean_before = count_clean_readings(conn)
+        missing_before = _count_missing_active_readings(
+            conn, interval_seconds=config.interval_seconds
+        )
+
+        late_rows_received = 0
+        inserted_rows = 0
+        replaced_rows = 0
+        ignored_stale_rows = 0
+
+        def _apply_batch(rows_batch: list[dict[str, str]]) -> None:
+            nonlocal inserted_rows, replaced_rows, ignored_stale_rows
+            parsed_rows, _ = _parse_kpi_batch_with_maps(
+                rows_batch, vendor_map, config.vendor_prb_scale
+            )
+            for parsed_row in parsed_rows:
+                cell_id, ts_utc, ingest_seq = parsed_row[0], parsed_row[1], parsed_row[2]
+                existing = conn.execute(
+                    "SELECT ingest_seq FROM kpi_readings WHERE cell_id = ? AND ts = ?;",
+                    (cell_id, ts_utc),
+                ).fetchone()
+                if existing is None:
+                    conn.execute(UPSERT_KPI_SQL, parsed_row)
+                    inserted_rows += 1
+                elif ingest_seq > int(existing["ingest_seq"]):
+                    conn.execute(UPSERT_KPI_SQL, parsed_row)
+                    replaced_rows += 1
+                else:
+                    ignored_stale_rows += 1
+
+        logger.info(
+            "Starting incremental ingestion db=%s late_csv=%s",
+            config.db_path,
+            late_csv,
+        )
+        with conn:
+            batch: list[dict[str, str]] = []
+            with late_csv.open("r", newline="", encoding="utf-8") as handle:
+                reader = csv.DictReader(handle)
+                for row in reader:
+                    late_rows_received += 1
+                    batch.append(row)
+                    if len(batch) >= config.batch_size:
+                        _apply_batch(batch)
+                        batch = []
+            if batch:
+                _apply_batch(batch)
+
+        clean_after = count_clean_readings(conn)
+        missing_after = _count_missing_active_readings(
+            conn, interval_seconds=config.interval_seconds
+        )
+        elapsed_sec = time.perf_counter() - t0
+
+        logger.info(
+            "Completed incremental ingestion received=%d inserted=%d replaced=%d ignored=%d clean=%d->%d elapsed=%.4fs",
+            late_rows_received,
+            inserted_rows,
+            replaced_rows,
+            ignored_stale_rows,
+            clean_before,
+            clean_after,
+            elapsed_sec,
+        )
+        return IncrementalIngestionResult(
+            late_rows_received=late_rows_received,
+            inserted_rows=inserted_rows,
+            replaced_rows=replaced_rows,
+            ignored_stale_rows=ignored_stale_rows,
+            clean_rows_before=clean_before,
+            clean_rows_after=clean_after,
+            missing_active_before=missing_before,
+            missing_active_after=missing_after,
+            elapsed_sec=elapsed_sec,
+        )
+    finally:
+        conn.close()
+
+
+def print_incremental_summary(result: IncrementalIngestionResult) -> None:
+    """Print human-readable incremental late-row ingestion statistics."""
+    print("\n=== Incremental Late-Row Ingestion Summary ===")
+    print(f"Late rows received      : {result.late_rows_received}")
+    print(f"Newly inserted readings : {result.inserted_rows}")
+    print(f"Existing replaced (R1)  : {result.replaced_rows}")
+    print(f"Stale/unchanged ignored : {result.ignored_stale_rows}")
+    print(f"Clean readings before   : {result.clean_rows_before}")
+    print(f"Clean readings after    : {result.clean_rows_after}")
+    print(f"Missing active before   : {result.missing_active_before}")
+    print(f"Missing active after    : {result.missing_active_after}")
+    print(f"Incremental duration    : {result.elapsed_sec:.4f} s")
+
+
 def print_summary(result: IngestionResult, label: str = "Ingestion Summary") -> None:
     """Print human-readable Phase 1 metrics and vendor profiling evidence."""
     print(f"\n=== {label} ===")
@@ -459,12 +645,34 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Benchmark fresh ingestion with 1 worker and 4 workers.",
     )
+    parser.add_argument(
+        "--incremental",
+        type=Path,
+        default=None,
+        help="Incrementally merge a late KPI CSV into an existing DB without resetting.",
+    )
     return parser
 
 
 def main() -> None:
     configure_logging()
     args = _build_arg_parser().parse_args()
+
+    if args.incremental is not None:
+        if args.reset or args.benchmark:
+            raise SystemExit(
+                "Error: --incremental cannot be combined with --reset or --benchmark."
+            )
+        cfg = AppConfig(
+            kpi_csv=args.kpi_csv,
+            cells_csv=args.cells_csv,
+            maintenance_csv=args.maintenance_csv,
+            db_path=args.db_path,
+            batch_size=args.batch_size,
+        )
+        inc_res = ingest_incremental_csv(cfg, late_csv=args.incremental)
+        print_incremental_summary(inc_res)
+        return
 
     if args.benchmark:
         results: list[IngestionResult] = []

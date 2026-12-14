@@ -218,7 +218,7 @@ export const IncidentExplorerPage: React.FC = () => {
             Incident Explorer — Merged Site Outages
           </h2>
           <p className="text-xs text-slate-400">
-            Half-open [start, end) intervals from ≥2 consecutive avail_sec=0 readings, merged on strict site overlap.
+            Half-open [start, end) intervals from ≥3 consecutive avail_sec=0 readings (≥15 min), merged on strict site overlap.
           </p>
         </div>
 

@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import csv
 import re
+import sqlite3
 import subprocess
 import sys
 from collections import defaultdict
@@ -46,8 +47,11 @@ def compute_independent_reference(
     kpi_csv: Path,
     cells_csv: Path,
     maintenance_csv: Path,
+    baseline_db: Path | None = None,
+    late_csv: Path | None = None,
+    min_down_intervals: int = 2,
 ) -> dict[str, object]:
-    """Independently compute A1-A5 and supporting metrics directly from CSV files."""
+    """Independently compute metrics directly from CSVs or baseline SQLite + late CSV."""
     # 1. Load cell metadata
     cells: dict[str, dict[str, str]] = {}
     with cells_csv.open("r", newline="", encoding="utf-8") as f:
@@ -76,42 +80,114 @@ def compute_independent_reference(
                 )
             )
 
-    # 3. Stream raw KPI CSV and deduplicate by (cell_id, ts) using highest ingest_seq (R1)
+    # 3. Build deduplicated (cell_id, ts) -> (seq, dl, prb_raw_or_pct_scaled, rrc, drops, calls, avail)
     raw_rows = 0
     dedup: dict[tuple[str, str], tuple[int, int, str, int, int, int, int]] = {}
     vendor_gt_1: dict[str, int] = defaultdict(int)
     vendor_seen: set[str] = set()
+    baseline_pre_normalized = baseline_db is not None
 
-    with kpi_csv.open("r", newline="", encoding="utf-8") as f:
-        for row in csv.DictReader(f):
-            raw_rows += 1
-            cid = row["cell_id"].strip()
-            ts_utc = _format_utc(_parse_utc(row["ts"]))
-            seq = int(row["ingest_seq"])
-            dl = int(row["dl_bytes_total"])
-            prb_s = (row.get("prb_util") or "").strip()
-            rrc = int(row["rrc_conn"])
-            drops = int(row["drop_calls"])
-            calls = int(row["call_attempts"])
-            avail = int(row["avail_sec"])
+    if baseline_db is not None:
+        uri = f"{baseline_db.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            for cid, ts_utc, seq, dl, prb_pct_val, rrc, drops, calls, avail in conn.execute(
+                "SELECT cell_id, ts, ingest_seq, dl_bytes_total, prb_util_pct, rrc_conn, drop_calls, call_attempts, avail_sec FROM kpi_readings;"
+            ):
+                vendor = cells[cid]["vendor"]
+                vendor_seen.add(vendor)
+                prb_s = "" if prb_pct_val is None else repr(float(prb_pct_val))
+                dedup[(cid, ts_utc)] = (
+                    int(seq),
+                    int(dl),
+                    prb_s,
+                    int(rrc),
+                    int(drops),
+                    int(calls),
+                    int(avail),
+                )
+            raw_rows = len(dedup)
+        finally:
+            conn.close()
+    else:
+        with kpi_csv.open("r", newline="", encoding="utf-8") as f:
+            for row in csv.DictReader(f):
+                raw_rows += 1
+                cid = row["cell_id"].strip()
+                ts_utc = _format_utc(_parse_utc(row["ts"]))
+                seq = int(row["ingest_seq"])
+                dl = int(row["dl_bytes_total"])
+                prb_s = (row.get("prb_util") or "").strip()
+                rrc = int(row["rrc_conn"])
+                drops = int(row["drop_calls"])
+                calls = int(row["call_attempts"])
+                avail = int(row["avail_sec"])
 
-            vendor = cells[cid]["vendor"]
-            vendor_seen.add(vendor)
-            if prb_s != "" and float(prb_s) > 1.0:
-                vendor_gt_1[vendor] += 1
+                vendor = cells[cid]["vendor"]
+                vendor_seen.add(vendor)
+                if prb_s != "" and float(prb_s) > 1.0:
+                    vendor_gt_1[vendor] += 1
 
-            key = (cid, ts_utc)
-            existing = dedup.get(key)
-            if existing is None or seq > existing[0]:
-                dedup[key] = (seq, dl, prb_s, rrc, drops, calls, avail)
+                key = (cid, ts_utc)
+                existing = dedup.get(key)
+                if existing is None or seq > existing[0]:
+                    dedup[key] = (seq, dl, prb_s, rrc, drops, calls, avail)
+
+    # Infer PRB scale dynamically from raw distribution (ratios have 0 values > 1.0)
+    if not baseline_pre_normalized:
+        vendor_scale = {
+            v: (1.0 if vendor_gt_1[v] > 0 else 100.0) for v in vendor_seen
+        }
+    else:
+        # When starting from pre-normalized baseline snapshot, infer late CSV scale from late rows
+        late_gt_1: dict[str, int] = defaultdict(int)
+        if late_csv is not None:
+            with late_csv.open("r", newline="", encoding="utf-8") as lf:
+                for lrow in csv.DictReader(lf):
+                    prb_s = (lrow.get("prb_util") or "").strip()
+                    v = cells[lrow["cell_id"].strip()]["vendor"]
+                    if prb_s != "" and float(prb_s) > 1.0:
+                        late_gt_1[v] += 1
+        vendor_scale = {
+            v: (1.0 if late_gt_1[v] > 0 else 100.0) for v in vendor_seen
+        }
+
+    late_inserted = 0
+    late_replaced = 0
+    late_ignored = 0
+    if late_csv is not None:
+        with late_csv.open("r", newline="", encoding="utf-8") as lf:
+            for row in csv.DictReader(lf):
+                raw_rows += 1
+                cid = row["cell_id"].strip()
+                ts_utc = _format_utc(_parse_utc(row["ts"]))
+                seq = int(row["ingest_seq"])
+                dl = int(row["dl_bytes_total"])
+                prb_raw = (row.get("prb_util") or "").strip()
+                rrc = int(row["rrc_conn"])
+                drops = int(row["drop_calls"])
+                calls = int(row["call_attempts"])
+                avail = int(row["avail_sec"])
+                vendor = cells[cid]["vendor"]
+
+                if baseline_pre_normalized:
+                    prb_store = "" if prb_raw == "" else repr(float(prb_raw) * vendor_scale[vendor])
+                else:
+                    prb_store = prb_raw
+
+                key = (cid, ts_utc)
+                existing = dedup.get(key)
+                if existing is None:
+                    dedup[key] = (seq, dl, prb_store, rrc, drops, calls, avail)
+                    late_inserted += 1
+                elif seq > existing[0]:
+                    dedup[key] = (seq, dl, prb_store, rrc, drops, calls, avail)
+                    late_replaced += 1
+                else:
+                    late_ignored += 1
 
     clean_rows = len(dedup)
     duplicate_rows = raw_rows - clean_rows
-
-    # Infer PRB scale dynamically per vendor from observed distribution (ratios have 0 values > 1.0)
-    vendor_scale = {
-        v: (1.0 if vendor_gt_1[v] > 0 else 100.0) for v in vendor_seen
-    }
 
     # 4. Chronological per-cell grouping for Traffic (R3), Outages (R4), PRB (R7), Sleeping (A5)
     by_cell: dict[str, list[tuple[str, int, float | None, int, int, int]]] = defaultdict(list)
@@ -125,7 +201,7 @@ def compute_independent_reference(
             prb_pct: float | None = None
             prb_null += 1
         else:
-            prb_pct = float(prb_s) * vendor_scale[vendor]
+            prb_pct = float(prb_s) if baseline_pre_normalized else float(prb_s) * vendor_scale[vendor]
             prb_sum += prb_pct
             prb_valid += 1
         by_cell[cid].append((ts_utc, dl, prb_pct, rrc, calls, avail))
@@ -150,7 +226,7 @@ def compute_independent_reference(
 
         def _flush_down() -> None:
             nonlocal cell_incident_count
-            if down_start is not None and down_last is not None and down_len >= 2:
+            if down_start is not None and down_last is not None and down_len >= min_down_intervals:
                 cell_incident_count += 1
                 cell_incidents_by_site[site_id].append(
                     (down_start, down_last + step, cid)
@@ -294,13 +370,21 @@ def compute_independent_reference(
         "mean_prb_rounded": mean_prb_rounded,
         "sleeping_cells_csv": ",".join(sorted(sleeping_cells)),
         "vendor_scale": vendor_scale,
+        "late_inserted": late_inserted,
+        "late_replaced": late_replaced,
+        "late_ignored": late_ignored,
     }
 
 
-def fetch_production_analytics(db_path: Path) -> dict[str, object]:
+def fetch_production_analytics(
+    db_path: Path, min_down_intervals: int | None = None
+) -> dict[str, object]:
     """Run `python -m src.analytics` in a subprocess and parse reported metrics."""
+    cmd = [sys.executable, "-m", "src.analytics", "--db-path", str(db_path)]
+    if min_down_intervals is not None:
+        cmd.extend(["--min-down-intervals", str(min_down_intervals)])
     proc = subprocess.run(
-        [sys.executable, "-m", "src.analytics", "--db-path", str(db_path)],
+        cmd,
         capture_output=True,
         text=True,
         check=True,
@@ -354,14 +438,30 @@ def main() -> int:
     parser.add_argument("--cells-csv", type=Path, default=Path("data/cells.csv"))
     parser.add_argument("--maintenance-csv", type=Path, default=Path("data/maintenance.csv"))
     parser.add_argument("--db-path", type=Path, default=Path("night_shift.db"))
+    parser.add_argument("--baseline-db", type=Path, default=None)
+    parser.add_argument("--late-csv", type=Path, default=None)
+    parser.add_argument("--min-down-intervals", type=int, default=None)
     args = parser.parse_args()
 
-    ref = compute_independent_reference(
-        kpi_csv=args.kpi_csv,
-        cells_csv=args.cells_csv,
-        maintenance_csv=args.maintenance_csv,
+    effective_min_down = args.min_down_intervals if args.min_down_intervals is not None else 2
+    ref_kwargs: dict[str, object] = {
+        "kpi_csv": args.kpi_csv,
+        "cells_csv": args.cells_csv,
+        "maintenance_csv": args.maintenance_csv,
+    }
+    if args.baseline_db is not None:
+        ref_kwargs["baseline_db"] = args.baseline_db
+    if args.late_csv is not None:
+        ref_kwargs["late_csv"] = args.late_csv
+    if args.min_down_intervals is not None:
+        ref_kwargs["min_down_intervals"] = args.min_down_intervals
+
+    ref = compute_independent_reference(**ref_kwargs)  # type: ignore[arg-type]
+    prod = (
+        fetch_production_analytics(args.db_path)
+        if args.min_down_intervals is None
+        else fetch_production_analytics(args.db_path, min_down_intervals=effective_min_down)
     )
-    prod = fetch_production_analytics(args.db_path)
 
     checks = [
         ("A1 (Clean readings)", "clean_rows"),
@@ -380,6 +480,11 @@ def main() -> int:
 
     print("\n=== Independent Reference vs Production Pipeline Verification ===")
     print(f"Inferred vendor PRB scales (independent): {ref['vendor_scale']}")
+    if args.late_csv is not None:
+        print(
+            f"Late CSV changes: inserted={ref['late_inserted']}, "
+            f"replaced={ref['late_replaced']}, ignored={ref['late_ignored']}"
+        )
     print(f"Raw CSV rows: {ref['raw_rows']:,} | Duplicates removed: {ref['duplicate_rows']:,}\n")
 
     all_passed = True

@@ -209,16 +209,30 @@ def print_analytics_report(summary: NetworkAnalyticsSummary) -> None:
 
 def _build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Night Shift Handover — Run Phase 2 analytics on existing SQLite DB."
+        description="Night Shift Handover — Run analytics on existing SQLite DB."
     )
     parser.add_argument("--db-path", type=Path, default=Path("night_shift.db"))
+    parser.add_argument(
+        "--min-down-intervals",
+        type=int,
+        default=None,
+        help="Override consecutive avail_sec=0 interval threshold (default from AppConfig=3).",
+    )
     return parser
 
 
 def main() -> None:
     configure_logging()
     args = _build_arg_parser().parse_args()
-    cfg = AppConfig(db_path=args.db_path)
+    if args.min_down_intervals is not None:
+        if args.min_down_intervals < 1:
+            raise ValueError("--min-down-intervals must be >= 1")
+        cfg = AppConfig(
+            db_path=args.db_path,
+            min_incident_consecutive_intervals=args.min_down_intervals,
+        )
+    else:
+        cfg = AppConfig(db_path=args.db_path)
     summary = run_analytics(cfg)
     print_analytics_report(summary)
 

@@ -69,18 +69,22 @@ def _build_synthetic_db(db_path: Path) -> None:
             rows.append(("S1-1", ts, seq, c1, 2.0, 2.0, 0, 0, 0, 300))
             seq += 1
 
-        # S1-2: unplanned 2-interval outage on Day 1 [08:00Z, 08:10Z)
+        # S1-2: unplanned 3-interval outage on Day 1 [08:00Z, 08:15Z)
         rows.append(("S1-2", "2026-12-07T08:00:00Z", seq, 100_000_000, 0.0, 0.0, 0, 0, 0, 0))
         seq += 1
         rows.append(("S1-2", "2026-12-07T08:05:00Z", seq, 100_000_000, 0.0, 0.0, 0, 0, 0, 0))
         seq += 1
+        rows.append(("S1-2", "2026-12-07T08:10:00Z", seq, 100_000_000, 0.0, 0.0, 0, 0, 0, 0))
+        seq += 1
         rows.append(("S1-2", "2026-12-08T08:00:00Z", seq, 250_000_000, 30.0, 30.0, 5, 0, 10, 300))
         seq += 1
 
-        # S2-1: planned 2-interval outage inside CHG-100 [01:30Z, 01:40Z), plus partial avail at 08:00Z
+        # S2-1: planned 3-interval outage inside CHG-100 [01:30Z, 01:45Z), plus partial avail at 08:00Z
         rows.append(("S2-1", "2026-12-08T01:30:00Z", seq, 300_000_000, 0.0, 0.0, 0, 0, 0, 0))
         seq += 1
         rows.append(("S2-1", "2026-12-08T01:35:00Z", seq, 300_000_000, 0.0, 0.0, 0, 0, 0, 0))
+        seq += 1
+        rows.append(("S2-1", "2026-12-08T01:40:00Z", seq, 300_000_000, 0.0, 0.0, 0, 0, 0, 0))
         seq += 1
         rows.append(("S2-1", "2026-12-08T08:00:00Z", seq, 400_000_000, None, None, 2, 0, 3, 180))
         seq += 1
@@ -147,14 +151,14 @@ def test_overview_traffic_prb_sites_and_pipeline_health(tmp_path: Path) -> None:
     h = client.get("/api/health")
     assert h.status_code == 200
     assert h.json()["status"] == "ok"
-    assert h.json()["clean_readings"] == 35
+    assert h.json()["clean_readings"] == 37
 
     ov = client.get("/api/overview")
     assert ov.status_code == 200
     data = ov.json()
     assert data["registered_cells"] == 4
     assert data["total_sites"] == 2
-    assert data["clean_readings"] == 35
+    assert data["clean_readings"] == 37
     assert data["unplanned_incidents"] == 1
     assert data["planned_incidents"] == 1
     assert data["sleeping_cell_ids"] == ["S1-1"]
@@ -179,7 +183,7 @@ def test_overview_traffic_prb_sites_and_pipeline_health(tmp_path: Path) -> None:
 
     pipe = client.get("/api/pipeline/health")
     assert pipe.status_code == 200
-    assert pipe.json()["raw_rows"] == 37
+    assert pipe.json()["raw_rows"] == 39
     assert pipe.json()["duplicate_rows"] == 2
 
 
@@ -268,7 +272,7 @@ def test_cache_invalidates_when_database_changes(tmp_path: Path) -> None:
     _build_synthetic_db(db_path)
     client = TestClient(create_app(BackendSettings(db_path=db_path)))
 
-    assert client.get("/api/overview").json()["clean_readings"] == 35
+    assert client.get("/api/overview").json()["clean_readings"] == 37
 
     conn = connect_db(db_path)
     try:
@@ -279,5 +283,5 @@ def test_cache_invalidates_when_database_changes(tmp_path: Path) -> None:
     finally:
         conn.close()
 
-    assert client.get("/api/overview").json()["clean_readings"] == 36
+    assert client.get("/api/overview").json()["clean_readings"] == 38
 
