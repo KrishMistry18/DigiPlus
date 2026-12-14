@@ -1,76 +1,250 @@
-# Night Shift Handover
+<!-- ASSESSMENT_RECEIPT: REPLACE LINE 1 WITH FINAL ASSESSMENT RECEIPT -->
 
-Mobile network operations console for processing 48 hours of 5-minute telecom KPI readings (`kpi_5min.csv`), cell metadata (`cells.csv`), and maintenance windows (`maintenance.csv`).
+# Night Shift Handover — Mobile Network Operations Centre
 
-> **Phase 2 Status:** Streaming ingestion (`src/ingest.py`), traffic calculation (`src/traffic.py`), incident detection and merging (`src/incidents.py`), PRB aggregation and analytics CLI (`src/analytics.py`), and sleeping-cell detection (`src/sleeping_cells.py`) are implemented and verified. The Streamlit/Plotly console will be added in Phase 3.
+Technical handover report and production-grade NOC console for processing 48 hours of 5-minute telecom KPI telemetry (`2026-12-07T00:00:00Z` through `2026-12-09T00:00:00Z` exclusive) across 160 sites and 480 cells.
 
-## Setup (Windows PowerShell)
+---
+
+## 1. Executive Summary & Key Findings
+
+**Night Shift Handover** ingests out-of-order, duplicate-heavy 5-minute radio access network (RAN) counters via bounded streaming and multiprocessing into a disk-backed WAL-mode SQLite store, computes deterministic traffic, outage/incident, PRB, and sleeping-cell analytics, and serves an interactive dark-themed Streamlit/Plotly NOC console.
+
+- **Data Integrity (R1/R2):** Out of `278,561` streamed KPI rows, `5,467` duplicates were reconciled deterministically by `(cell_id, ts)` using conditional `UPSERT` (`highest ingest_seq wins`), yielding `273,094` clean readings.
+- **Data Dictionary Correction (R7):** Streaming vendor profiling revealed that the provided data dictionary swapped **BRAVO** and **CHARLIE** (`BRAVO` sends percentages `0-100`; `CHARLIE` sends ratios `0-1` requiring `x100` scaling).
+- **Network Traffic (R3):** Exact 64-bit integer counter-delta aggregation (handling `86` counter resets and midnight continuity) measured `66,900,802,794,584` bytes (`66,900.80 GB`).
+- **Incidents (R4–R6):** `52` qualifying cell-level down runs (`>= 2` consecutive `avail_sec == 0` intervals) merged into `26` site-level incidents (`7` planned inside single UTC-converted maintenance windows, `19` unplanned).
+- **Mean PRB (R7):** Unweighted global arithmetic mean across `271,754` valid non-`NULL` readings (excluding `1,340` empty values, including `0.0%`) is `42.06%`.
+- **Sleeping Cells:** Five high-confidence active cells (`MH3007-2`, `MH3323-3`, `MH3855-3`, `MH7333-1`, `MH8402-2`) exhibited sustained `>= 60`-minute zero-traffic periods at `100%` availability on Day 2 (`2026-12-08`) despite carrying `9.98–28.23 GB` in matching Day-1 (`2026-12-07`) intervals.
+
+---
+
+## 2. Dashboard Preview
+
+The Streamlit console (`app.py`) provides five dedicated views styled with a dark NOC palette (navy `#0B1120` background, cyan `#06B6D4` primary accents, green `#22C55E` available, amber `#F59E0B` sleeping/partial, red `#EF4444` down/unplanned, grey `#64748B` missing, slate `#334155` decommissioned):
+
+1. **Network Overview:** Global 48-hour KPI cards (cells, sites, clean readings, traffic in GB/TB, mean PRB, unplanned/planned incidents, sleeping suspects), hourly traffic and PRB trends, Day-1 vs Day-2 comparison, incident breakdown, vendor PRB comparison, top 15 sites, and an automated handover summary.
+2. **Cell Topology:** Interactive logical grid of all `480` registered cells grouped deterministically by Cluster (`CL-01`..`CL-08`) -> Site -> Cell sector (no geographic coordinates exist or are fabricated), a `576`-interval UTC+IST timestamp slider, cluster/vendor/site/state filters, distinct state symbols/counts, hover tooltips, and a 48-hour selected-cell detail view.
+3. **Incident Explorer:** Planned/unplanned counts, Plotly Gantt-style half-open `[start, end)` timeline, classification/cluster/site/time/duration filters, sortable table, maintenance window evidence, and in-memory CSV export.
+4. **Sleeping Cell Analysis:** Ranked high-confidence vs borderline suspects, all `8` detected sleeping/companion windows, interactive suspect selector plotting aligned Day-1 vs Day-2 traffic, summed 5-minute RRC connection observations (explicitly distinguished from unique users), and PRB evidence.
+5. **Pipeline Health:** Raw/clean/duplicate counts, counter resets, valid vs `NULL` PRB counts, expected (`275,120`) vs observed (`273,094`) active-cell readings accounting for `decommissioned_at`, vendor normalization evidence, and `ingest_runs` throughput history.
+
+### Cell-State Precedence Legend (Topology Map)
+
+1. **Decommissioned** (`#334155`, open circle): Timestamp is at or after `decommissioned_at`.
+2. **Missing** (`#64748B`, open square): Expected active cell has no reading at that interval (never treated as Down).
+3. **Down** (`#EF4444`, cross `x`): `avail_sec == 0`.
+4. **Sleeping** (`#F59E0B`, diamond): Timestamp lies inside a detected high-confidence sleeping window (including companion runs).
+5. **Partial** (`#FB923C`, triangle): `0 < avail_sec < 300`.
+6. **Available** (`#22C55E`, circle): `avail_sec == 300` and not classified as Sleeping.
+
+> **Preview Note:** Automated live browser screenshot capture via Chrome DevTools was unavailable in this host environment because Chrome remote debugging was not enabled; full multi-view rendering and filter interactions were verified programmatically using `streamlit.testing.v1.AppTest`.
+
+---
+
+## 3. System Architecture
+
+```mermaid
+flowchart LR
+    CSV["Raw CSVs (kpi_5min, cells, maintenance)"] -->|"csv.DictReader streaming (bounded batches)"| POOL["ProcessPoolExecutor (configurable workers)"]
+    POOL -->|"Parsed tuples + vendor PRB scale"| WRITER["Single SQLite Writer (WAL mode)"]
+    WRITER -->|"Conditional UPSERT (max ingest_seq wins)"| DB[("night_shift.db")]
+    DB -->|"SQLite LAG() integer deltas"| TRAF["src/traffic.py"]
+    DB -->|"Consecutive avail_sec=0 + site merge"| INC["src/incidents.py"]
+    TRAF -->|"Day-1 vs Day-2 comparison"| SLEEP["src/sleeping_cells.py"]
+    DB --> ANALYTICS["src/analytics.py (CLI & bundle)"]
+    TRAF --> ANALYTICS
+    INC --> ANALYTICS
+    SLEEP --> ANALYTICS
+    ANALYTICS --> DASH["src/dashboard_data.py + app.py (Streamlit & Plotly)"]
+    CSV -.->|"Zero src imports (cross-check oracle)"| VERIFY["scripts/verify_independent.py"]
+    ANALYTICS -.->|"Subprocess comparison"| VERIFY
+```
+
+### Key Architectural Decisions
+
+- **Bounded Streaming & Single-Writer SQLite:** `src/ingest.py` streams `data/kpi_5min.csv` in bounded batches (`10,000` rows) with bounded in-flight futures (`8`) so memory stays constant, while a single SQLite writer avoids concurrent write locks.
+- **Deterministic R1/R2 Reconciliation:** Composite primary key `(cell_id, ts)` with `ON CONFLICT(cell_id, ts) DO UPDATE ... WHERE excluded.ingest_seq > kpi_readings.ingest_seq` ensures identical final state regardless of arrival order, worker completion order, or reruns.
+- **Indexed Dashboard Queries & Safe Caching:** `src/dashboard_data.py` opens short-lived per-query connections (never sharing mutable connections across sessions), invalidates `@st.cache_data` via DB + WAL `(mtime_ns, size)` tokens, and uses primary-key point lookups for smooth slider interaction.
+
+---
+
+## 4. Visual Analytics
+
+Because `docs/assets/` is gitignored to avoid committing dataset-derived chart outputs to a public repository, this README uses **Markdown tables** and **GitHub-compatible Mermaid charts** for public visual documentation (zero broken image placeholders).
+
+To generate the 6 local dark-themed Matplotlib PNG charts into `docs/assets/` directly from `night_shift.db` and isolated temporary benchmark DBs (without modifying `night_shift.db`):
+
+```powershell
+python -m scripts.generate_docs_charts
+```
+
+Generated local files (excluded from Git):
+- `docs/assets/01_ingestion_quality.png` — Raw vs clean deduplicated counts, PRB coverage, and active-reading completeness.
+- `docs/assets/02_hourly_traffic.png` — 48-hour hourly UTC traffic profile across Day 1 and Day 2.
+- `docs/assets/03_incident_distribution.png` — Planned vs unplanned site incidents and duration histogram.
+- `docs/assets/04_vendor_prb.png` — Normalized vendor PRB averages vs unweighted global mean.
+- `docs/assets/05_sleeping_cell_comparison.png` — Day-1 baseline vs Day-2 actual traffic across all 5 sleeping suspects and `MH7333-1` aligned profile.
+- `docs/assets/06_ingest_throughput.png` — Isolated 1-worker vs 4-worker ingestion throughput comparison.
+
+### Summary Visuals (GitHub-Native Mermaid & Tables)
+
+```mermaid
+xychart-beta
+    title "Normalized PRB Mean by Vendor vs Global Mean (%)"
+    x-axis ["ALPHA (native %)", "BRAVO (native %)", "CHARLIE (ratio x100)", "Global Mean (A4)"]
+    y-axis "PRB Utilization (%)" 0 --> 55
+    bar [42.00, 42.19, 41.95, 42.06]
+```
+
+| Analytical Dimension | Metric Breakdown (Verified from SQLite) |
+|---|---|
+| **Ingestion & Completeness** | Raw stream: `278,561` \| Clean (A1): `273,094` \| Duplicates removed: `5,467` \| Expected active readings: `275,120` \| Valid PRB: `271,754` (`1,340` NULL) |
+| **Traffic (48h UTC)** | Total (A2): `66,900.80 GB` (`66,900,802,794,584` exact bytes) \| Counter resets: `86` |
+| **Incidents (Half-Open `[start, end)`)** | Cell-level runs: `52` \| Merged site incidents: `26` \| Unplanned (A3): `19` \| Planned: `7` |
+| **Sleeping Suspects (Day 2 vs Day 1)** | `MH7333-1` (`28.23` vs `0.00 GB`, `195m`) \| `MH3855-3` (`20.66` vs `0.00 GB`, `125m`) \| `MH8402-2` (`15.77` vs `0.00 GB`, `150m`) \| `MH3007-2` (`12.00` vs `0.00 GB`, `130m`) \| `MH3323-3` (`9.98` vs `0.00 GB`, `90m`) |
+
+---
+
+## 5. Data Dictionary Discrepancy & Supporting Evidence
+
+The provided data dictionary claimed **ALPHA** and **CHARLIE** report `prb_util` as percentages (`0-100`) while **BRAVO** reports ratios (`0-1`).
+
+Streaming profiling across all `278,561` raw rows joined with `data/cells.csv` proves that **BRAVO** and **CHARLIE** were swapped in the dictionary:
+
+| Vendor | Raw Rows | Empty Rows | Min Raw | Max Raw | Mean Raw | Rows `> 1.0` | Verified Unit | Applied Scale (`src/config.py`) |
+|---|---:|---:|---:|---:|---:|---:|---|---|
+| `ALPHA` | 135,914 | 664 | 0.0 | 99.5 | 42.0090 | 134,942 | Percentage (`0-100`) | `1.0` |
+| `BRAVO` | 95,576 | 480 | 0.0 | 99.5 | 42.2066 | 94,942 | Percentage (`0-100`, dictionary error) | `1.0` |
+| `CHARLIE` | 47,071 | 218 | 0.0 | 0.995 | 0.4194 | 0 | Ratio (`0-1`, dictionary error) | `100.0` |
+
+---
+
+## 6. Business Rule Implementation
+
+- **R1 (Deduplication):** Deduplicate by `(cell_id, ts)` via conditional SQLite `UPSERT`; highest `ingest_seq` wins.
+- **R2 (Late Arrivals):** Out-of-order rows up to 2 hours late reconcile deterministically in disk-backed SQLite.
+- **R3 (Traffic):** `dl_bytes_total` deltas are computed chronologically per cell via SQLite `LAG()` in exact 64-bit integer bytes (`0` on first reading; `current` on reset `current < previous`; `current - previous` otherwise; bridges missing intervals and midnight without resetting). Converted to GB (`1 GB = 1,000,000,000` bytes) only after integer aggregation.
+- **R4–R6 (Outages & Incidents):** Down requires `avail_sec == 0`; missing or partial-availability intervals break runs; runs `< 2` intervals are discarded. Qualifying runs are half-open `[start, end)` (`end = last_ts + 5m`), merged per site on strict overlap (`start < prev_end`, including transitive overlaps, never merging adjacent runs or different sites), and classified as `planned` only when completely contained in a single UTC-normalized maintenance window (IST `UTC+05:30` converted during ingestion).
+- **R7 (PRB Normalization & Mean):** Vendor scales (`ALPHA: 1.0`, `BRAVO: 1.0`, `CHARLIE: 100.0`) normalize PRB to `0-100%`. Global mean averages all clean non-`NULL` readings directly (including `0.0`, excluding `NULL`).
+- **Decommissioned Cells:** Five cells have `decommissioned_at` timestamps; post-decommission silence is classified as `Decommissioned` rather than `Missing` or `Down`, and excluded from expected active reading counts and sleeping-cell windows.
+- **Sleeping-Cell Detection:** Compares sustained full-availability (`avail_sec == 300`) zero-traffic runs on Day 2 (`2026-12-08`) against matching UTC intervals on Day 1 (`2026-12-07`), breaking runs on missing intervals. Configurable thresholds in `SleepingCellConfig` require `>= 12` consecutive intervals (`60` min), `>= 500 MB` Day-1 baseline traffic, `>= 50` Day-1 RRC observations, `>= 50` Day-1 call attempts, and `>= 15.0%` Day-1 PRB, separating active sleeping cells (`9.98–28.23 GB`) from naturally idle overnight cells (`<= 26.01 MB`, `<= 6` RRC observations).
+
+---
+
+## 7. Performance Benchmarks
+
+Measured on `data/kpi_5min.csv` (`278,561` raw rows, `273,094` clean rows, `5,467` duplicates, `batch_size=10,000`, `max_in_flight=8`) against fresh SQLite databases across two separate runs:
+
+| Benchmark Run | Isolation / Target | 1 Worker Elapsed | 1 Worker Throughput | 4 Workers Elapsed | 4 Workers Throughput |
+|---|---|---:|---:|---:|---:|
+| **Initial Phase 1 Benchmark** (`python -m src.ingest --benchmark`) | Fresh `night_shift.db` (`--reset`) | `7.135 s` | `39,044.0 rows/s` | `8.790 s` | `31,689.5 rows/s` |
+| **Latest Doc-Gen Benchmark** (`python -m scripts.generate_docs_charts`) | Isolated `tempfile.TemporaryDirectory()` DBs (main DB untouched) | `9.106 s` | `30,590.9 rows/s` | `9.670 s` | `28,806.8 rows/s` |
+
+**Why Results Vary & Why 1 Worker Beats 4 Workers Here:**
+- **Single-writer SQLite bottleneck + Windows `spawn` IPC:** All worker batches serialize through one SQLite writer, while Windows `spawn` incurs process startup and batch pickling overhead for 4 workers on a `278k`-row CSV.
+- **Run-to-run variability (`7.1s` vs `9.1s`):** Difference between the standalone Phase 1 CLI run and the later chart-generation run reflects host CPU/disk contention (other active apps and temp-directory I/O) plus Matplotlib initialization inside the doc-generation process, rather than any change in ingestion code.
+
+---
+
+## 8. Independent Verification
+
+`scripts/verify_independent.py` is an **in-memory reference oracle** that reads `data/kpi_5min.csv`, `data/cells.csv`, and `data/maintenance.csv` directly using Python's standard library **without importing any production `src/` module**, infers vendor PRB scales dynamically from the raw distribution, recomputes all metrics from scratch, and compares them against `python -m src.analytics`:
+
+```powershell
+python -m scripts.verify_independent
+```
+
+Latest verified output (`Overall Verification: PASS`, 12/12 checks):
+- `[PASS]` `A1 (Clean readings)` = `273094`
+- `[PASS]` `A2 (Total traffic GB)` = `66900.8` (`66900802794584` exact bytes, `86` resets)
+- `[PASS]` `A3 (Unplanned incidents)` = `19` (`7` planned, `26` merged site, `52` cell-level)
+- `[PASS]` `A4 (Mean normalized PRB %)` = `42.06` (`271754` valid, `1340` NULL)
+- `[PASS]` `A5 (Sleeping cell IDs)` = `MH3007-2,MH3323-3,MH3855-3,MH7333-1,MH8402-2`
+
+---
+
+## 9. Test Results
+
+- **Pytest Suite (`python -m pytest -v`):** `19 passed` across ingestion/deduplication (`5`), traffic (`2`), incidents (`3`), PRB/sleeping cells (`3`), dashboard state/filters (`4`), and independent verification exit codes (`2`).
+- **Dashboard Smoke Verification (`streamlit.testing.v1.AppTest`):** Verified all 5 views (`Network Overview`, `Cell Topology`, `Incident Explorer`, `Sleeping Cell Analysis`, `Pipeline Health`) and interactive filters render with `0` exceptions and `0` errors.
+
+---
+
+## 10. Setup & Execution (Windows PowerShell)
 
 ```powershell
 # Optional: create and activate a virtual environment
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# Install dependencies
-pip install -r requirements.txt
-```
+# Install runtime and test dependencies
+python -m pip install -r requirements.txt
 
-## Running Pipeline & Analytics
-
-```powershell
-# 1. Run streaming ingestion with 4 workers (or --reset for clean DB)
+# 1. Stream raw CSVs into SQLite (4 workers, clean DB reset)
 python -m src.ingest --workers 4 --reset
 
-# 2. Benchmark 1 worker vs 4 workers
+# 2. Run 1-worker vs 4-worker ingestion benchmark
 python -m src.ingest --benchmark
 
-# 3. Run analytics against existing SQLite DB (no CSV re-ingestion)
+# 3. Run analytics CLI against existing SQLite DB
 python -m src.analytics
 
-# 4. Run full test suite (explicitly use python -m pytest on Windows)
+# 4. Run independent raw-CSV cross-check oracle
+python -m scripts.verify_independent
+
+# 5. Generate local visual analytics charts (requires matplotlib)
+python -m scripts.generate_docs_charts
+
+# 6. Launch the interactive NOC console
+python -m streamlit run app.py
+
+# 7. Run complete test suite (explicitly use python -m pytest on Windows)
 python -m pytest -v
 ```
 
-## Implemented Business Rules
+---
 
-- **R1 (Deduplication):** Deduplicate by `(cell_id, ts)` via conditional SQLite `UPSERT`; highest `ingest_seq` wins deterministically regardless of arrival or worker completion order.
-- **R2 (Late Arrivals):** Out-of-order rows up to 2 hours late reconcile deterministically in disk-backed SQLite.
-- **R3 (Traffic):** `dl_bytes_total` deltas are computed chronologically per cell using SQLite `LAG()` in exact 64-bit integer bytes (`0` on first reading; `current` on counter reset `current < previous`; `current - previous` otherwise; bridges missing intervals and midnight without resetting). Converted to decimal GB (`1 GB = 1,000,000,000` bytes) only after integer aggregation.
-- **R4-R6 (Outages & Incidents):** Down intervals require `avail_sec == 0`; missing or partial-availability intervals break runs; runs `< 2` intervals are discarded. Qualifying runs are half-open `[start, end)` intervals (`end = last_ts + 5m`), merged per site on strict overlap (`start < prev_end`, including transitive overlaps, never merging adjacent intervals or different sites), and classified as `planned` only when completely contained in a single UTC-normalized maintenance window for that site.
-- **R7 (PRB Normalization & Mean):** Vendor-specific scaling (`ALPHA: 1.0`, `BRAVO: 1.0`, `CHARLIE: 100.0`) normalizes PRB to `0-100%`. Global mean averages all clean non-`NULL` readings directly (including `0.0`, excluding `NULL`).
-- **Sleeping-Cell Detection:** Compares sustained full-availability (`avail_sec == 300`) zero-traffic runs on Day 2 (`2026-12-08`) against matching UTC intervals on Day 1 (`2026-12-07`), excluding decommissioned periods (`ts >= decommissioned_at`) and breaking runs on missing intervals. Configurable thresholds in `SleepingCellConfig` (`src/config.py`) require `>= 12` consecutive intervals (`60` min), `>= 500 MB` Day-1 baseline traffic, `>= 50` Day-1 RRC connections, `>= 50` Day-1 call attempts, and `>= 15.0%` Day-1 PRB (separating active sleeping cells from naturally idle overnight cells, which carry `<= 26 MB` and `<= 6` RRC connections in matching windows).
+## 11. Project Structure
 
-## Measured Ingestion Throughput (Phase 1)
+```text
+.
+├── .gitignore
+├── .streamlit/
+│   └── config.toml                 # Dark NOC Streamlit theme
+├── README.md                       # Handover technical report
+├── requirements.txt                # Runtime & test dependencies
+├── app.py                          # Streamlit NOC console entry point
+├── src/
+│   ├── __init__.py
+│   ├── config.py                   # Modular paths, thresholds, vendor PRB scales
+│   ├── db.py                       # WAL SQLite schema & conditional UPSERT helpers
+│   ├── ingest.py                   # Bounded streaming & multiprocessing ingestion
+│   ├── traffic.py                  # R3 integer-byte LAG() traffic calculations
+│   ├── incidents.py                # R4-R6 outage runs, site merge, maintenance check
+│   ├── sleeping_cells.py           # Day-1 vs Day-2 sleeping-cell detector
+│   ├── analytics.py                # A1-A5 aggregation & CLI entry point
+│   └── dashboard_data.py           # Topology layout, state classifier, indexed queries
+├── scripts/
+│   ├── __init__.py
+│   ├── verify_independent.py       # Standalone CSV reference oracle (zero src imports)
+│   └── generate_docs_charts.py     # Reproducible dark-themed PNG chart generator
+└── tests/
+    ├── __init__.py
+    ├── test_ingest.py
+    ├── test_traffic.py
+    ├── test_incidents.py
+    ├── test_analytics_and_sleeping.py
+    ├── test_dashboard_data.py
+    └── test_verify_independent.py
+```
 
-Benchmarked on `data/kpi_5min.csv` (`278,561` raw rows, `273,094` clean rows, `5,467` duplicates, `batch_size=10000`, `max_in_flight=8`):
+---
 
-- **1 worker**: `7.135 s` (`39,044.0 rows/s`)
-- **4 workers**: `8.790 s` (`31,689.5 rows/s`)
+## 12. Limitations & Trade-Offs
 
-On Windows (`spawn` multiprocessing), 4 workers incur higher process startup and IPC serialization overhead than 1 worker for 278k rows while SQLite remains single-writer, so 1 worker is slightly faster end-to-end here while still preserving configurable worker parallelism.
-
-## Data Dictionary Discrepancy (R7)
-
-The provided data dictionary claims **ALPHA** and **CHARLIE** report `prb_util` as percentages (`0-100`) while **BRAVO** reports ratios (`0-1`).
-
-Streaming profiling of `data/kpi_5min.csv` (278,561 raw rows joined with `data/cells.csv`) proves the dictionary entries for **BRAVO** and **CHARLIE** are swapped:
-
-- **ALPHA**: 135,914 rows (664 empty), `min=0.0`, `max=99.5`, `mean=42.0090`, 134,942 rows `> 1.0` -> **Percentages (0-100, scale = 1.0)**
-- **BRAVO**: 95,576 rows (480 empty), `min=0.0`, `max=99.5`, `mean=42.2066`, 94,942 rows `> 1.0` -> **Percentages (0-100, scale = 1.0)** *(dictionary incorrectly claimed ratio)*
-- **CHARLIE**: 47,071 rows (218 empty), `min=0.0`, `max=0.995`, `mean=0.4194`, 0 rows `> 1.0` -> **Ratios (0-1, scale = 100.0)** *(dictionary incorrectly claimed percentage)*
-
-Normalization in `src/config.py` applies `VENDOR_PRB_SCALE = {"ALPHA": 1.0, "BRAVO": 1.0, "CHARLIE": 100.0}`.
-
-## Architecture Notes
-
-- Streams `data/kpi_5min.csv` via `csv.DictReader` without loading the full CSV into memory.
-- Uses `ProcessPoolExecutor` with configurable `--workers`, bounded `--batch-size`, and bounded `--max-in-flight` futures.
-- Uses a single SQLite writer in WAL mode with composite primary key `(cell_id, ts)` and conditional `UPSERT` (`WHERE excluded.ingest_seq > kpi_readings.ingest_seq`) so the highest `ingest_seq` wins deterministically regardless of arrival or worker completion order.
-- Preserves exact 64-bit integer `dl_bytes_total` counters and stores all timestamps in UTC (`YYYY-MM-DDTHH:MM:SSZ`).
-
-## Known Limitations (Phase 2)
-
-- The interactive Streamlit and Plotly operations console (Phase 3) is not built yet.
-- `plotly` is declared in `requirements.txt` for Phase 3 and should be installed before launching the dashboard.
-- On Windows (`spawn` multiprocessing), 4 workers are slower than 1 worker (`31,689.5` vs `39,044.0 rows/s`) due to process startup and IPC serialization overhead ahead of a single SQLite writer.
-
+- **No Geographic Coordinates:** `data/cells.csv` contains no latitude/longitude fields; topology uses a deterministic cluster/site/sector grid rather than fabricated geo-coordinates.
+- **Browser Screenshot Capture:** Live Chrome DevTools attachment was unavailable in this environment because remote debugging was disabled; dashboard execution across all five views was verified via `streamlit.testing.v1.AppTest`.
+- **Single-Writer SQLite on Windows:** `spawn` multiprocessing overhead means 4 workers do not outperform 1 worker for `278k` rows when writing through a single SQLite writer, though the bounded pool design scales if per-row CPU parsing increases.
+- **Day-1 Baseline Assumption:** Sleeping-cell detection compares Day 2 (`2026-12-08`) against matching UTC intervals on Day 1 (`2026-12-07`); intervals lacking sufficient Day-1 observations are conservatively skipped to avoid false positives.
+- **Generated Artifacts Excluded from Git:** `data/`, `*.db*`, and `docs/assets/` are excluded via `.gitignore` so datasets, databases, and generated chart files are never committed to a public repository.

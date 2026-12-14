@@ -1,5 +1,6 @@
-# Datasets and generated databases (never commit)
+# Datasets, generated databases, and generated doc charts (never commit)
 data/
+docs/assets/
 *.csv
 *.db
 *.db-wal
