@@ -24,3 +24,12 @@ env/
 .DS_Store
 Thumbs.db
 
+# Frontend build, deps, and local env (keep .env.example and package-lock.json)
+node_modules/
+dist/
+frontend/dist/
+.env
+.env.local
+.env.*.local
+*.tsbuildinfo
+

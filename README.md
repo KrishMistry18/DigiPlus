@@ -167,19 +167,20 @@ Latest verified output (`Overall Verification: PASS`, 12/12 checks):
 ## 9. Test Results
 
 - **Pytest Suite (`python -m pytest -v`):** `25 passed` across ingestion/deduplication (`5`), traffic (`2`), incidents (`3`), PRB/sleeping cells (`3`), dashboard state/filters (`4`), independent verification exit codes (`2`), and FastAPI backend endpoints/validation (`6`).
-- **Dashboard Smoke Verification (`streamlit.testing.v1.AppTest`):** Verified all 5 views (`Network Overview`, `Cell Topology`, `Incident Explorer`, `Sleeping Cell Analysis`, `Pipeline Health`) and interactive filters render with `0` exceptions and `0` errors.
-- **Live FastAPI Verification (`uvicorn backend.main:app`):** Verified all 14 REST endpoints (`HTTP 200`) and invalid timestamp / unknown cell error responses (`HTTP 400` / `HTTP 404`) against `night_shift.db`.
+- **Frontend Checks (`npm run typecheck`, `npm run build`):** TypeScript strict checks (`tsc -b --noEmit`) passed with `0` errors and Vite production build succeeded cleanly.
+- **Dashboard Smoke Verification (`streamlit.testing.v1.AppTest`):** Verified all 5 Streamlit fallback views (`Network Overview`, `Cell Topology`, `Incident Explorer`, `Sleeping Cell Analysis`, `Pipeline Health`) and interactive filters render with `0` exceptions and `0` errors.
+- **Live FastAPI + Vite Proxy Verification:** Verified all 14 REST endpoints (`HTTP 200`), invalid timestamp / unknown cell error responses (`HTTP 400` / `HTTP 404`), and Vite `/api/*` dev-server proxy forwarding against `night_shift.db`.
 
 ---
 
 ## 10. Setup & Execution (Windows PowerShell)
 
 ```powershell
-# Optional: create and activate a virtual environment
+# Optional: create and activate a Python virtual environment
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 
-# Install runtime and test dependencies
+# Install Python runtime, backend, and test dependencies
 python -m pip install -r requirements.txt
 
 # 1. Stream raw CSVs into SQLite (4 workers, clean DB reset)
@@ -200,10 +201,23 @@ python -m scripts.generate_docs_charts
 # 6. Launch the FastAPI REST backend (Swagger UI at http://127.0.0.1:8000/docs)
 python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 
-# 7. Launch the Streamlit fallback NOC console
+# 7. Install frontend dependencies (in a separate terminal)
+Set-Location frontend
+npm install
+
+# 8. Launch the React + TypeScript development server (http://localhost:5173)
+Set-Location frontend
+npm run dev
+
+# 9. Run frontend TypeScript checks & build production bundle
+Set-Location frontend
+npm run typecheck
+npm run build
+
+# 10. Launch the Streamlit fallback NOC console
 python -m streamlit run app.py
 
-# 8. Run complete test suite (explicitly use python -m pytest on Windows)
+# 11. Run complete Python test suite (explicitly use python -m pytest on Windows)
 python -m pytest -v
 ```
 
@@ -242,6 +256,19 @@ python -m pytest -v
 ├── README.md                       # Handover technical report
 ├── requirements.txt                # Runtime & test dependencies
 ├── app.py                          # Streamlit fallback NOC console entry point
+├── frontend/
+│   ├── .env.example                # Optional VITE_API_BASE_URL override
+│   ├── index.html                  # NIGHTWATCH SPA shell
+│   ├── package.json                # React, TypeScript, Vite, Tailwind, Recharts, Lucide
+│   ├── package-lock.json           # Locked frontend dependency graph
+│   ├── vite.config.ts              # Vite dev server & /api proxy configuration
+│   └── src/
+│       ├── api/client.ts           # Typed API client with AbortController & TTL cache
+│       ├── components/             # Layout, KpiCard, StateBadge, TopologyGrid, Drawers
+│       ├── context/NocContext.tsx  # Shared health/overview state & refresh
+│       ├── pages/                  # Overview, Topology, Incidents, Sleeping, Pipeline, Validation
+│       ├── types/api.ts            # Pydantic-aligned TypeScript schemas
+│       └── utils/                  # UTC/IST formatters, CSV export, state palette
 ├── backend/
 │   ├── __init__.py
 │   ├── config.py                   # DB path & CORS settings
@@ -279,7 +306,7 @@ python -m pytest -v
 ## 12. Limitations & Trade-Offs
 
 - **No Geographic Coordinates:** `data/cells.csv` contains no latitude/longitude fields; topology uses a deterministic cluster/site/sector grid rather than fabricated geo-coordinates.
-- **Browser Screenshot Capture:** Live Chrome DevTools attachment was unavailable in this environment because remote debugging was disabled; dashboard execution across all five views was verified via `streamlit.testing.v1.AppTest`.
+- **Browser Automation Availability:** Live headless browser automation (Chrome DevTools / Playwright) was unavailable on this host; React UI/UX was verified via strict TypeScript compilation, Vite production bundling, live Vite `/api` proxy -> FastAPI endpoint testing, and Streamlit fallback verification via `AppTest`.
 - **Single-Writer SQLite on Windows:** `spawn` multiprocessing overhead means 4 workers do not outperform 1 worker for `278k` rows when writing through a single SQLite writer, though the bounded pool design scales if per-row CPU parsing increases.
 - **Day-1 Baseline Assumption:** Sleeping-cell detection compares Day 2 (`2026-12-08`) against matching UTC intervals on Day 1 (`2026-12-07`); intervals lacking sufficient Day-1 observations are conservatively skipped to avoid false positives.
 - **Generated Artifacts Excluded from Git:** `data/`, `*.db*`, and `docs/assets/` are excluded via `.gitignore` so datasets, databases, and generated chart files are never committed to a public repository.
