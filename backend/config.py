@@ -23,7 +23,9 @@ class BackendSettings:
     """Runtime settings for FastAPI, configurable via args or environment variables."""
 
     db_path: Path = Path("night_shift.db")
+    db_url: str | None = None
     cors_origins: tuple[str, ...] = DEFAULT_CORS_ORIGINS
+    frontend_dist_dir: Path = Path("frontend/dist")
     app_config: AppConfig = field(init=False)
 
     def __post_init__(self) -> None:
@@ -33,11 +35,18 @@ class BackendSettings:
     def from_env(cls) -> BackendSettings:
         """Load backend settings from environment variables with safe local defaults."""
         db_env = os.getenv("NIGHT_SHIFT_DB_PATH", "night_shift.db").strip()
+        db_url_env = os.getenv("NIGHT_SHIFT_DB_URL", "").strip() or None
         cors_env = os.getenv("NIGHT_SHIFT_CORS_ORIGINS", "").strip()
+        dist_env = os.getenv("NIGHT_SHIFT_FRONTEND_DIST", "frontend/dist").strip()
         origins = (
             tuple(o.strip() for o in cors_env.split(",") if o.strip())
             if cors_env
             else DEFAULT_CORS_ORIGINS
         )
-        return cls(db_path=Path(db_env), cors_origins=origins)
+        return cls(
+            db_path=Path(db_env),
+            db_url=db_url_env,
+            cors_origins=origins,
+            frontend_dist_dir=Path(dist_env),
+        )
 

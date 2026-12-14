@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.config import BackendSettings
+from backend.db_bootstrap import DatabaseBootstrapError, ensure_database_ready
 from src.analytics import NetworkAnalyticsSummary, compute_prb_summary
 from src.dashboard_data import (
     CellTopologyNode,
@@ -92,9 +93,31 @@ class NocBackendService:
         self._cached_key: tuple[str, tuple[str, int, int, int, int]] | None = None
         self._cached_bundle: CachedAnalyticsBundle | None = None
 
+    def ensure_ready(self) -> bool:
+        """Ensure DB exists (restoring from private URL only if missing) and is valid."""
+        with self._lock:
+            try:
+                return ensure_database_ready(self.settings.db_path, self.settings.db_url)
+            except DatabaseBootstrapError as exc:
+                raise DatabaseUnavailableError(str(exc)) from exc
+
     def get_health(self) -> dict[str, Any]:
         """Inspect DB availability and clean row count without failing on missing DB."""
         db_path = self.settings.db_path
+        if not db_path.exists() and self.settings.db_url:
+            try:
+                self.ensure_ready()
+            except DatabaseUnavailableError as exc:
+                token = get_db_cache_token(db_path)
+                return {
+                    "status": "degraded",
+                    "database_available": False,
+                    "db_path": str(db_path),
+                    "clean_readings": 0,
+                    "cache_token": ":".join(str(x) for x in token),
+                    "detail": str(exc),
+                }
+
         token = get_db_cache_token(db_path)
         token_str = ":".join(str(x) for x in token)
 
@@ -138,12 +161,14 @@ class NocBackendService:
         }
 
     def get_bundle(self) -> CachedAnalyticsBundle:
-        """Return cached analytics bundle, auto-refreshing if DB/WAL changed."""
+        """Return cached analytics bundle, restoring/validating DB if missing and auto-refreshing."""
         db_path = self.settings.db_path
-        token = get_db_cache_token(db_path)
-        cache_key = (str(db_path.resolve()), token)
-
         with self._lock:
+            if (not db_path.exists() or db_path.stat().st_size == 0) and self.settings.db_url:
+                self.ensure_ready()
+
+            token = get_db_cache_token(db_path)
+            cache_key = (str(db_path.resolve()), token)
             if self._cached_key == cache_key and self._cached_bundle is not None:
                 return self._cached_bundle
 

@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: nightwatch
+    runtime: docker
+    plan: free
+    branch: main
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: NIGHT_SHIFT_DB_PATH
+        value: /tmp/night_shift.db
+      - key: NIGHT_SHIFT_DB_URL
+        sync: false
+      - key: NIGHT_SHIFT_CORS_ORIGINS
+        sync: false
+      - key: NIGHT_SHIFT_FRONTEND_DIST
+        value: /app/frontend/dist
+

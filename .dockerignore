@@ -1,0 +1,37 @@
+# Never bake private datasets, local SQLite databases, secrets, or caches into the image
+data/
+*.csv
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Local environment & secrets
+.env
+.env.*
+!.env.example
+
+# Node & frontend build outputs (rebuilt cleanly inside Node builder stage)
+node_modules/
+frontend/node_modules/
+dist/
+frontend/dist/
+*.tsbuildinfo
+
+# Python virtualenvs, caches, and tests
+.venv/
+venv/
+env/
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+tests/
+scripts/
+docs/
+.git/
+.gitignore
+.streamlit/
+app.py
+
