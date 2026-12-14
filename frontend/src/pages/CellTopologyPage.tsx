@@ -621,28 +621,40 @@ export const CellTopologyPage: React.FC = () => {
 
       {/* Dynamic State Counts & Legend */}
       <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-        {CELL_STATE_ORDER.map((state) => (
-          <button
-            key={state}
-            type="button"
-            onClick={() => setStateFilter((cur) => (cur === state ? "" : state))}
-            className={`text-left rounded-lg px-3 py-2 bg-[#0f172a] border transition-colors ${
-              stateFilter === state
-                ? "border-cyan-400 bg-cyan-500/10"
-                : "border-slate-800 hover:border-slate-700"
-            }`}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <StateBadge state={state} />
-              <span className="text-base font-bold tabular-nums text-slate-100">
-                {dynamicStateCounts[state]}
-              </span>
-            </div>
-            <div className="text-[10px] text-slate-400 mt-1 truncate">
-              {CELL_STATE_META[state].symbolLabel} · {CELL_STATE_META[state].description}
-            </div>
-          </button>
-        ))}
+        {CELL_STATE_ORDER.map((state) => {
+          const fullDesc = `${CELL_STATE_META[state].symbolLabel} · ${CELL_STATE_META[state].description}`;
+          return (
+            <button
+              key={state}
+              type="button"
+              title={`${state}: ${fullDesc}`}
+              aria-label={`${state}: ${dynamicStateCounts[state]} cells. ${fullDesc}`}
+              onClick={() => setStateFilter((cur) => (cur === state ? "" : state))}
+              className={`group relative text-left rounded-lg px-3 py-2 bg-[#0f172a] border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
+                stateFilter === state
+                  ? "border-cyan-400 bg-cyan-500/10"
+                  : "border-slate-800 hover:border-slate-700"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <StateBadge state={state} />
+                <span className="text-base font-bold tabular-nums text-slate-100">
+                  {dynamicStateCounts[state]}
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-400 mt-1 truncate">
+                {fullDesc}
+              </div>
+              <div
+                role="tooltip"
+                className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity absolute left-0 right-0 top-full mt-1.5 z-30 rounded-md bg-[#0B1120] border border-slate-700 px-2.5 py-2 shadow-xl text-[11px] text-slate-200 leading-snug"
+              >
+                <div className="font-semibold text-cyan-300">{state}</div>
+                <div className="text-slate-300 mt-0.5">{fullDesc}</div>
+              </div>
+            </button>
+          );
+        })}
       </section>
 
       {/* Topology Grid */}

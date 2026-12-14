@@ -72,12 +72,19 @@ export const ChartTooltip: React.FC<ChartTooltipProps> = ({
             displayVal = unit ? `${formattedNum} ${unit}` : formattedNum;
           }
 
+          const payloadObj = entry.payload as Record<string, unknown> | undefined;
+          const indicatorColor =
+            (typeof payloadObj?.color === "string" && payloadObj.color) ||
+            (typeof payloadObj?.fill === "string" && payloadObj.fill) ||
+            entry.color ||
+            "#06B6D4";
+
           return (
             <div key={`${seriesName}-${idx}`} className="flex items-center justify-between gap-3">
               <span className="inline-flex items-center gap-1.5 text-slate-300 truncate">
                 <span
                   className="w-2 h-2 rounded-full shrink-0"
-                  style={{ backgroundColor: entry.color ?? "#06B6D4" }}
+                  style={{ backgroundColor: indicatorColor }}
                 />
                 <span className="truncate">{displayName}</span>
               </span>

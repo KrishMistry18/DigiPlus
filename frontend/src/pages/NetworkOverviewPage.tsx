@@ -107,6 +107,12 @@ export const NetworkOverviewPage: React.FC = () => {
     return ((daily[1].total_bytes - daily[0].total_bytes) / daily[0].total_bytes) * 100;
   }, [daily]);
 
+  const dailyYAxisMax = useMemo(() => {
+    if (!daily.length) return 100;
+    const maxGb = Math.max(...daily.map((d) => d.total_gb), 1);
+    return Math.ceil((maxGb * 1.25) / 5000) * 5000;
+  }, [daily]);
+
   if (headerLoading || (loading && !overview)) {
     return <PageSkeleton cards={8} rows={3} />;
   }
@@ -559,10 +565,16 @@ export const NetworkOverviewPage: React.FC = () => {
           </div>
           <div className="h-52">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={daily} margin={{ top: 18, right: 12, left: 0, bottom: 0 }}>
+              <BarChart data={daily} margin={{ top: 28, right: 24, left: 4, bottom: 4 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
                 <XAxis dataKey="day_utc" stroke="#64748B" tick={{ fontSize: 11, fill: "#94A3B8" }} />
-                <YAxis stroke="#64748B" tick={{ fontSize: 11, fill: "#94A3B8" }} />
+                <YAxis
+                  domain={[0, dailyYAxisMax]}
+                  width={56}
+                  stroke="#64748B"
+                  tick={{ fontSize: 11, fill: "#94A3B8" }}
+                  tickFormatter={(v: number) => `${formatNumber(v)}`}
+                />
                 <Tooltip
                   cursor={{ fill: "rgba(148, 163, 184, 0.08)" }}
                   content={
@@ -573,14 +585,15 @@ export const NetworkOverviewPage: React.FC = () => {
                     />
                   }
                 />
-                <Bar dataKey="total_gb" name="Traffic" fill="#06B6D4" radius={[4, 4, 0, 0]} maxBarSize={56}>
+                <Bar dataKey="total_gb" name="Traffic" fill="#06B6D4" radius={[4, 4, 0, 0]} maxBarSize={52}>
                   <LabelList
                     dataKey="total_gb"
                     position="top"
+                    dy={-4}
                     formatter={(v: unknown) =>
                       typeof v === "number" ? `${formatNumber(v, 1)} GB` : ""
                     }
-                    style={{ fill: "#CBD5E1", fontSize: 11, fontWeight: 600 }}
+                    style={{ fill: "#E2E8F0", fontSize: 11, fontWeight: 600 }}
                   />
                 </Bar>
               </BarChart>
@@ -596,7 +609,16 @@ export const NetworkOverviewPage: React.FC = () => {
             <span className="text-[10px] text-slate-400">Click slice to filter</span>
           </div>
           <div className="relative h-48">
-            <ResponsiveContainer width="100%" height="100%">
+            {/* Donut Center Total (rendered behind tooltip layer) */}
+            <div className="pointer-events-none absolute inset-0 z-0 flex flex-col items-center justify-center">
+              <span className="text-xl font-bold tabular-nums text-slate-100">
+                {overview.total_site_incidents}
+              </span>
+              <span className="text-[10px] uppercase tracking-wider text-slate-400">
+                Total
+              </span>
+            </div>
+            <ResponsiveContainer width="100%" height="100%" className="relative z-10">
               <PieChart>
                 <Pie
                   data={incidentDist}
@@ -617,6 +639,7 @@ export const NetworkOverviewPage: React.FC = () => {
                   ))}
                 </Pie>
                 <Tooltip
+                  wrapperStyle={{ zIndex: 30, pointerEvents: "none" }}
                   content={
                     <ChartTooltip
                       valueFormatter={(val, name, item) => {
@@ -631,15 +654,6 @@ export const NetworkOverviewPage: React.FC = () => {
                 />
               </PieChart>
             </ResponsiveContainer>
-            {/* Donut Center Total */}
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-xl font-bold tabular-nums text-slate-100">
-                {overview.total_site_incidents}
-              </span>
-              <span className="text-[10px] uppercase tracking-wider text-slate-400">
-                Total
-              </span>
-            </div>
           </div>
           <div className="flex justify-center gap-4 text-xs mt-1">
             {incidentDist.map((d) => (

@@ -195,6 +195,7 @@ export const TopologyGrid: React.FC<TopologyGridProps> = ({
             let sleepCnt = 0;
             let partialCnt = 0;
             let missingCnt = 0;
+            let decommCnt = 0;
 
             for (const s of sites) {
               for (const c of s.cells) {
@@ -205,6 +206,7 @@ export const TopologyGrid: React.FC<TopologyGridProps> = ({
                 else if (snap.state === "Sleeping") sleepCnt += 1;
                 else if (snap.state === "Partial") partialCnt += 1;
                 else if (snap.state === "Missing") missingCnt += 1;
+                else if (snap.state === "Decommissioned") decommCnt += 1;
               }
             }
 
@@ -222,17 +224,14 @@ export const TopologyGrid: React.FC<TopologyGridProps> = ({
                       : "border-slate-800"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 border-b border-slate-800/80 pb-1.5">
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    <span className="text-xs font-mono font-bold text-slate-100">
+                <div className="flex items-center justify-between gap-1.5 border-b border-slate-800/80 pb-1.5">
+                  <div className="flex items-center gap-1 flex-wrap min-w-0">
+                    <span className="text-xs font-mono font-bold text-slate-100 mr-0.5">
                       {cluster}
                     </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
-                      {availCnt} OK
-                    </span>
-                    {downCnt > 0 && (
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-semibold">
-                        {downCnt} Down
+                    {availCnt > 0 && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300">
+                        {availCnt} OK
                       </span>
                     )}
                     {sleepCnt > 0 && (
@@ -245,9 +244,19 @@ export const TopologyGrid: React.FC<TopologyGridProps> = ({
                         {partialCnt} Part
                       </span>
                     )}
+                    {downCnt > 0 && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-red-500/20 text-red-300 font-semibold">
+                        {downCnt} Down
+                      </span>
+                    )}
                     {missingCnt > 0 && (
                       <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-600/30 text-slate-300">
                         {missingCnt} Miss
+                      </span>
+                    )}
+                    {decommCnt > 0 && (
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-700/40 text-slate-400 border border-slate-600/40">
+                        {decommCnt} Decomm
                       </span>
                     )}
                   </div>

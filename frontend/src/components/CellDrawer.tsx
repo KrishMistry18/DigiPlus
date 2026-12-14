@@ -297,19 +297,32 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
                       tick={{ fontSize: 10, fill: "#94A3B8" }}
                       minTickGap={36}
                     />
-                    <YAxis domain={[0, 310]} stroke="#64748B" tick={{ fontSize: 10, fill: "#94A3B8" }} />
+                    <YAxis
+                      domain={[0, 300]}
+                      ticks={[0, 75, 150, 225, 300]}
+                      stroke="#64748B"
+                      tick={{ fontSize: 10, fill: "#94A3B8" }}
+                    />
                     <Tooltip
                       content={
                         <ChartTooltip
                           labelFormatter={(v) => formatUtcShort(v)}
                           valueFormatter={(val) =>
-                            val === null ? ["N/A", "Availability"] : [`${val} s`, "Availability"]
+                            val === null ? ["Missing", "Availability"] : [`${val} s`, "Availability"]
                           }
                         />
                       }
                     />
                     <ReferenceLine x={selectedTs} stroke="#E2E8F0" strokeDasharray="3 3" />
-                    <Line type="stepAfter" dataKey="avail_sec" name="Availability" stroke="#22C55E" dot={false} strokeWidth={1.6} />
+                    <Line
+                      type="stepAfter"
+                      dataKey="avail_sec"
+                      name="Availability"
+                      stroke="#22C55E"
+                      dot={false}
+                      strokeWidth={1.6}
+                      connectNulls={false}
+                    />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
