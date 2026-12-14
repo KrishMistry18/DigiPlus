@@ -264,7 +264,7 @@ python -m pytest -v
 │   ├── vite.config.ts              # Vite dev server & /api proxy configuration
 │   └── src/
 │       ├── api/client.ts           # Typed API client with AbortController & TTL cache
-│       ├── components/             # Layout, KpiCard, StateBadge, TopologyGrid, Drawers
+│       ├── components/             # Layout, ChartTooltip, KpiCard, StateBadge, TopologyGrid, Drawers
 │       ├── context/NocContext.tsx  # Shared health/overview state & refresh
 │       ├── pages/                  # Overview, Topology, Incidents, Sleeping, Pipeline, Validation
 │       ├── types/api.ts            # Pydantic-aligned TypeScript schemas

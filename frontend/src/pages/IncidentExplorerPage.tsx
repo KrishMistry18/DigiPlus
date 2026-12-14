@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowUpDown, Download, RotateCcw, Search } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ArrowUpDown, ArrowUpRight, Download, RotateCcw, Search } from "lucide-react";
 import { ApiError, nocApi } from "../api/client";
 import { IncidentDrawer } from "../components/IncidentDrawer";
 import { IncidentTimeline } from "../components/IncidentTimeline";
@@ -11,11 +12,19 @@ import type {
   MaintenanceWindowSchema,
   SiteIncidentSchema,
 } from "../types/api";
-import { exportIncidentsCsv } from "../utils/format";
+import { exportIncidentsCsv, formatUtcShort } from "../utils/format";
 
-type SortKey = "start_utc" | "duration_minutes" | "site_id" | "cluster" | "affected_cell_count" | "classification";
+type SortKey =
+  | "start_utc"
+  | "duration_minutes"
+  | "site_id"
+  | "cluster"
+  | "affected_cell_count"
+  | "classification";
 
 export const IncidentExplorerPage: React.FC = () => {
+  const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { overview, refreshTick } = useNoc();
 
   const [data, setData] = useState<IncidentsResponse | null>(null);
@@ -23,12 +32,21 @@ export const IncidentExplorerPage: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Filters
-  const [clsFilter, setClsFilter] = useState<"" | "unplanned" | "planned">("");
-  const [clusterFilter, setClusterFilter] = useState<string>("");
-  const [siteFilter, setSiteFilter] = useState<string>("");
-  const [dateFilter, setDateFilter] = useState<string>("");
+  // Filters synced with URL query params
+  const [clsFilter, setClsFilter] = useState<"" | "unplanned" | "planned">(
+    () => (searchParams.get("classification") as "" | "unplanned" | "planned") ?? "",
+  );
+  const [clusterFilter, setClusterFilter] = useState<string>(
+    () => searchParams.get("cluster") ?? "",
+  );
+  const [siteFilter, setSiteFilter] = useState<string>(
+    () => searchParams.get("site") ?? "",
+  );
+  const [dateFilter, setDateFilter] = useState<string>(
+    () => searchParams.get("date") ?? "",
+  );
   const [minDuration, setMinDuration] = useState<number>(0);
+  const [maxDuration, setMaxDuration] = useState<number | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>("");
 
   // Sorting & Drawer
@@ -36,27 +54,46 @@ export const IncidentExplorerPage: React.FC = () => {
   const [sortAsc, setSortAsc] = useState<boolean>(true);
   const [selectedIncident, setSelectedIncident] = useState<SiteIncidentSchema | null>(null);
 
-  const loadData = useCallback(async (signal?: AbortSignal) => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [incRes, mwRes] = await Promise.all([
-        nocApi.getIncidents(undefined, signal),
-        nocApi.getMaintenanceWindows(undefined, signal),
-      ]);
-      setData(incRes);
-      const map: Record<string, MaintenanceWindowSchema> = {};
-      for (const w of mwRes.windows) {
-        map[w.ticket] = w;
+  useEffect(() => {
+    setClsFilter((searchParams.get("classification") as "" | "unplanned" | "planned") ?? "");
+    setClusterFilter(searchParams.get("cluster") ?? "");
+    setSiteFilter(searchParams.get("site") ?? "");
+    setDateFilter(searchParams.get("date") ?? "");
+  }, [searchParams]);
+
+  const loadData = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setError(null);
+      try {
+        const [incRes, mwRes] = await Promise.all([
+          nocApi.getIncidents(
+            {
+              classification: clsFilter ? [clsFilter] : undefined,
+              cluster: clusterFilter ? [clusterFilter] : undefined,
+              site: siteFilter ? [siteFilter] : undefined,
+              min_duration: minDuration > 0 ? minDuration : undefined,
+              max_duration: maxDuration !== null ? maxDuration : undefined,
+            },
+            signal,
+          ),
+          nocApi.getMaintenanceWindows(undefined, signal),
+        ]);
+        setData(incRes);
+        const map: Record<string, MaintenanceWindowSchema> = {};
+        for (const w of mwRes.windows) {
+          map[w.ticket] = w;
+        }
+        setMaintMap(map);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setError(err instanceof ApiError ? err.message : "Failed to load incidents.");
+      } finally {
+        setLoading(false);
       }
-      setMaintMap(map);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      setError(err instanceof ApiError ? err.message : "Failed to load incidents.");
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+    },
+    [clsFilter, clusterFilter, siteFilter, minDuration, maxDuration],
+  );
 
   useEffect(() => {
     const controller = new AbortController();
@@ -64,27 +101,34 @@ export const IncidentExplorerPage: React.FC = () => {
     return () => controller.abort();
   }, [loadData, refreshTick]);
 
-  const clusters = useMemo(
-    () => Array.from(new Set(data?.incidents.map((i) => i.cluster) ?? [])).sort(),
-    [data],
-  );
-  const sites = useMemo(
-    () => Array.from(new Set(data?.incidents.map((i) => i.site_id) ?? [])).sort(),
-    [data],
-  );
+  // Also fetch full cluster/site lists cleanly from metadata or current incidents
+  const [allMetaFilters, setAllMetaFilters] = useState<{
+    clusters: string[];
+    sites: string[];
+  }>({ clusters: [], sites: [] });
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const all = await nocApi.getIncidents();
+        setAllMetaFilters({
+          clusters: Array.from(new Set(all.incidents.map((i) => i.cluster))).sort(),
+          sites: Array.from(new Set(all.incidents.map((i) => i.site_id))).sort(),
+        });
+      } catch {
+        // Ignore secondary filter metadata error
+      }
+    })();
+  }, [refreshTick]);
 
   const filteredAndSorted = useMemo(() => {
     if (!data) return [];
     const q = searchQuery.trim().toLowerCase();
 
     const filtered = data.incidents.filter((inc) => {
-      if (clsFilter && inc.classification !== clsFilter) return false;
-      if (clusterFilter && inc.cluster !== clusterFilter) return false;
-      if (siteFilter && inc.site_id !== siteFilter) return false;
       if (dateFilter && !inc.start_utc.startsWith(dateFilter) && !inc.end_utc.startsWith(dateFilter)) {
         return false;
       }
-      if (inc.duration_minutes < minDuration) return false;
       if (q) {
         const hay = [
           inc.incident_id,
@@ -111,7 +155,14 @@ export const IncidentExplorerPage: React.FC = () => {
       }
       return sortAsc ? cmp : -cmp;
     });
-  }, [data, clsFilter, clusterFilter, siteFilter, dateFilter, minDuration, searchQuery, sortKey, sortAsc]);
+  }, [data, dateFilter, searchQuery, sortKey, sortAsc]);
+
+  const updateUrlParam = (key: string, value: string) => {
+    const next = new URLSearchParams(searchParams);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setSearchParams(next);
+  };
 
   const toggleSort = (key: SortKey) => {
     if (sortKey === key) {
@@ -128,15 +179,33 @@ export const IncidentExplorerPage: React.FC = () => {
     setSiteFilter("");
     setDateFilter("");
     setMinDuration(0);
+    setMaxDuration(null);
     setSearchQuery("");
+    setSearchParams({});
   };
+
+  const activeFilterTags = [
+    clsFilter && { label: `Class: ${clsFilter}`, clear: () => updateUrlParam("classification", "") },
+    clusterFilter && { label: `Cluster: ${clusterFilter}`, clear: () => updateUrlParam("cluster", "") },
+    siteFilter && { label: `Site: ${siteFilter}`, clear: () => updateUrlParam("site", "") },
+    dateFilter && { label: `Date: ${dateFilter}`, clear: () => updateUrlParam("date", "") },
+    minDuration > 0 && { label: `Min: ${minDuration}m`, clear: () => setMinDuration(0) },
+    maxDuration !== null && { label: `Max: ${maxDuration}m`, clear: () => setMaxDuration(null) },
+    searchQuery && { label: `Search: "${searchQuery}"`, clear: () => setSearchQuery("") },
+  ].filter(Boolean) as Array<{ label: string; clear: () => void }>;
 
   if (loading && !data) {
     return <PageSkeleton cards={4} rows={2} />;
   }
 
   if (error && !data) {
-    return <ErrorBanner title="Incidents Unavailable" message={error} onRetry={() => void loadData()} />;
+    return (
+      <ErrorBanner
+        title="Incidents Unavailable"
+        message={error}
+        onRetry={() => void loadData()}
+      />
+    );
   }
 
   if (!data) return null;
@@ -172,105 +241,149 @@ export const IncidentExplorerPage: React.FC = () => {
           value={data.unplanned_count}
           badge="A3"
           tone={data.unplanned_count > 0 ? "red" : "green"}
+          onClick={() => updateUrlParam("classification", clsFilter === "unplanned" ? "" : "unplanned")}
+          actionLabel="Filter unplanned incidents"
         />
-        <KpiCard label="Planned Incidents" value={data.planned_count} tone="cyan" />
+        <KpiCard
+          label="Planned Incidents"
+          value={data.planned_count}
+          tone="cyan"
+          onClick={() => updateUrlParam("classification", clsFilter === "planned" ? "" : "planned")}
+          actionLabel="Filter planned incidents"
+        />
         <KpiCard label="Constituent Cell Runs" value={data.cell_incidents_count} />
       </section>
 
       {/* Filters */}
-      <section className="rounded-lg bg-[#0f172a] border border-slate-800/90 p-3.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
-        <div className="relative lg:col-span-2">
-          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search incident, site, cell, or ticket..."
-            aria-label="Search incidents"
-            className="w-full pl-8 pr-3 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
-          />
-        </div>
-
-        <select
-          value={clsFilter}
-          aria-label="Filter by classification"
-          onChange={(e) => setClsFilter(e.target.value as "" | "unplanned" | "planned")}
-          className="px-2.5 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
-        >
-          <option value="">All Classifications</option>
-          <option value="unplanned">Unplanned</option>
-          <option value="planned">Planned</option>
-        </select>
-
-        <select
-          value={clusterFilter}
-          aria-label="Filter by cluster"
-          onChange={(e) => setClusterFilter(e.target.value)}
-          className="px-2.5 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
-        >
-          <option value="">All Clusters</option>
-          {clusters.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={siteFilter}
-          aria-label="Filter by site"
-          onChange={(e) => setSiteFilter(e.target.value)}
-          className="px-2.5 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
-        >
-          <option value="">All Sites</option>
-          {sites.map((s) => (
-            <option key={s} value={s}>
-              {s}
-            </option>
-          ))}
-        </select>
-
-        <div className="flex gap-2">
-          <select
-            value={dateFilter}
-            aria-label="Filter by UTC date"
-            onChange={(e) => setDateFilter(e.target.value)}
-            className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
-          >
-            <option value="">All Dates</option>
-            <option value="2026-12-07">2026-12-07</option>
-            <option value="2026-12-08">2026-12-08</option>
-          </select>
-          <button
-            type="button"
-            onClick={clearFilters}
-            title="Clear all filters"
-            aria-label="Clear incident filters"
-            className="px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-        </div>
-
-        <div className="sm:col-span-2 lg:col-span-6 flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-slate-400">
-          <label className="inline-flex items-center gap-2">
-            <span>Min Duration:</span>
+      <section className="rounded-lg bg-[#0f172a] border border-slate-800/90 p-3.5 space-y-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+          <div className="relative lg:col-span-2">
+            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
             <input
-              type="range"
-              min={0}
-              max={90}
-              step={5}
-              value={minDuration}
-              onChange={(e) => setMinDuration(Number(e.target.value))}
-              className="accent-cyan-400 cursor-pointer"
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search incident, site, cell, or ticket..."
+              aria-label="Search incidents"
+              className="w-full pl-8 pr-3 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
             />
-            <span className="font-mono text-slate-200 tabular-nums">{minDuration} min</span>
-          </label>
+          </div>
+
+          <select
+            value={clsFilter}
+            aria-label="Filter by classification"
+            onChange={(e) => updateUrlParam("classification", e.target.value)}
+            className="px-2.5 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+          >
+            <option value="">All Classifications</option>
+            <option value="unplanned">Unplanned</option>
+            <option value="planned">Planned</option>
+          </select>
+
+          <select
+            value={clusterFilter}
+            aria-label="Filter by cluster"
+            onChange={(e) => updateUrlParam("cluster", e.target.value)}
+            className="px-2.5 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+          >
+            <option value="">All Clusters</option>
+            {allMetaFilters.clusters.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={siteFilter}
+            aria-label="Filter by site"
+            onChange={(e) => updateUrlParam("site", e.target.value)}
+            className="px-2.5 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+          >
+            <option value="">All Sites</option>
+            {allMetaFilters.sites.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex gap-2">
+            <select
+              value={dateFilter}
+              aria-label="Filter by UTC date"
+              onChange={(e) => updateUrlParam("date", e.target.value)}
+              className="flex-1 px-2.5 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
+            >
+              <option value="">All Dates</option>
+              <option value="2026-12-07">2026-12-07</option>
+              <option value="2026-12-08">2026-12-08</option>
+            </select>
+            <button
+              type="button"
+              onClick={clearFilters}
+              title="Clear all filters"
+              aria-label="Clear incident filters"
+              className="px-2.5 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 text-xs"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {/* Min / Max Duration + Active Filter Chips */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-4">
+            <label className="inline-flex items-center gap-2">
+              <span>Min Duration (min):</span>
+              <input
+                type="number"
+                min={0}
+                max={maxDuration ?? 1440}
+                step={5}
+                value={minDuration}
+                onChange={(e) => setMinDuration(Math.max(0, Number(e.target.value) || 0))}
+                className="w-20 px-2 py-1 rounded bg-[#0b1120] border border-slate-700 font-mono text-slate-200"
+              />
+            </label>
+            <label className="inline-flex items-center gap-2">
+              <span>Max Duration (min):</span>
+              <input
+                type="number"
+                min={minDuration}
+                step={5}
+                placeholder="Any"
+                value={maxDuration ?? ""}
+                onChange={(e) => {
+                  const raw = e.target.value.trim();
+                  setMaxDuration(raw === "" ? null : Math.max(minDuration, Number(raw) || 0));
+                }}
+                className="w-20 px-2 py-1 rounded bg-[#0b1120] border border-slate-700 font-mono text-slate-200 placeholder:text-slate-600"
+              />
+            </label>
+          </div>
+
           <span className="tabular-nums">
             Showing <strong className="text-slate-200">{filteredAndSorted.length}</strong> of{" "}
             {data.total_site_incidents} incidents
           </span>
         </div>
+
+        {activeFilterTags.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <span className="text-[11px] text-slate-500">Active filters:</span>
+            {activeFilterTags.map((tag) => (
+              <button
+                key={tag.label}
+                type="button"
+                onClick={tag.clear}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-cyan-500/15 text-cyan-200 border border-cyan-500/35 text-[11px] hover:bg-cyan-500/25"
+              >
+                {tag.label} ×
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {filteredAndSorted.length === 0 ? (
@@ -298,9 +411,9 @@ export const IncidentExplorerPage: React.FC = () => {
           />
 
           <div className="rounded-lg bg-[#0f172a] border border-slate-800/90 overflow-hidden">
-            <div className="overflow-x-auto">
+            <div className="max-h-[460px] overflow-auto">
               <table className="w-full text-left text-xs">
-                <thead className="bg-[#0b1120] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                <thead className="sticky top-0 z-10 bg-[#0b1120] border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
                   <tr>
                     {(
                       [
@@ -311,7 +424,7 @@ export const IncidentExplorerPage: React.FC = () => {
                         ["end_utc", "End UTC"],
                         ["duration_minutes", "Duration"],
                         ["affected_cell_count", "Affected Cells"],
-                        ["classification", "Classification"],
+                        ["classification", "Class"],
                       ] as [SortKey | "incident_id" | "end_utc", string][]
                     ).map(([k, label]) => (
                       <th key={label} className="px-3 py-2.5 font-semibold whitespace-nowrap">
@@ -339,26 +452,53 @@ export const IncidentExplorerPage: React.FC = () => {
                       onClick={() => setSelectedIncident(inc)}
                       className="hover:bg-slate-800/45 cursor-pointer transition-colors"
                     >
-                      <td className="px-3 py-2 font-mono text-cyan-300 whitespace-nowrap">
+                      <td
+                        className="px-3 py-2 font-mono text-[11px] text-cyan-300"
+                        title={inc.incident_id}
+                      >
                         {inc.incident_id}
                       </td>
                       <td className="px-3 py-2 font-mono text-slate-200">{inc.site_id}</td>
                       <td className="px-3 py-2 text-slate-300">{inc.cluster}</td>
-                      <td className="px-3 py-2 font-mono text-slate-300 whitespace-nowrap">
-                        {inc.start_utc}
+                      <td
+                        className="px-3 py-2 font-mono text-[11px] text-slate-300 whitespace-nowrap"
+                        title={inc.start_utc}
+                      >
+                        {formatUtcShort(inc.start_utc)}
                       </td>
-                      <td className="px-3 py-2 font-mono text-slate-400 whitespace-nowrap">
-                        {inc.end_utc}
+                      <td
+                        className="px-3 py-2 font-mono text-[11px] text-slate-400 whitespace-nowrap"
+                        title={inc.end_utc}
+                      >
+                        {formatUtcShort(inc.end_utc)}
                       </td>
-                      <td className="px-3 py-2 tabular-nums text-slate-200">
-                        {inc.duration_minutes} min
+                      <td className="px-3 py-2 tabular-nums text-slate-200 whitespace-nowrap">
+                        {inc.duration_minutes}m
                       </td>
-                      <td className="px-3 py-2 font-mono text-slate-300">
-                        {inc.affected_cell_count} ({inc.affected_cell_ids.join(", ")})
+                      <td className="px-3 py-2">
+                        <div className="flex flex-wrap items-center gap-1">
+                          {inc.affected_cell_ids.map((cid) => (
+                            <button
+                              key={cid}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                navigate(
+                                  `/topology?ts=${encodeURIComponent(inc.start_utc)}&site=${encodeURIComponent(inc.site_id)}&cell=${encodeURIComponent(cid)}`,
+                                );
+                              }}
+                              title={`Inspect ${cid} at ${inc.start_utc}`}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-cyan-500/20 text-[10px] font-mono text-slate-200 hover:text-cyan-200 border border-slate-700"
+                            >
+                              {cid}
+                              <ArrowUpRight className="w-2.5 h-2.5" />
+                            </button>
+                          ))}
+                        </div>
                       </td>
                       <td className="px-3 py-2">
                         <span
-                          className={`px-2 py-0.5 rounded text-[11px] font-semibold uppercase ${
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold uppercase ${
                             inc.classification === "unplanned"
                               ? "bg-red-500/20 text-red-300 border border-red-500/35"
                               : "bg-cyan-500/20 text-cyan-300 border border-cyan-500/35"
@@ -367,7 +507,7 @@ export const IncidentExplorerPage: React.FC = () => {
                           {inc.classification}
                         </span>
                       </td>
-                      <td className="px-3 py-2 font-mono text-slate-300">
+                      <td className="px-3 py-2 font-mono text-slate-300 whitespace-nowrap">
                         {inc.maintenance_ticket ?? "—"}
                       </td>
                     </tr>
@@ -391,4 +531,3 @@ export const IncidentExplorerPage: React.FC = () => {
     </div>
   );
 };
-

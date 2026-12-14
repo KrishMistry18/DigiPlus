@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from "react";
-import { AlertOctagon, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { AlertOctagon, ArrowUpRight, Moon, X } from "lucide-react";
 import {
   CartesianGrid,
   Line,
@@ -16,8 +17,10 @@ import type {
   CellHistoryResponse,
   CellSnapshotSchema,
   SiteIncidentSchema,
+  SleepingCellDetailResponse,
 } from "../types/api";
 import { formatNumber, formatUtcAndIst, formatUtcShort } from "../utils/format";
+import { ChartTooltip } from "./ChartTooltip";
 import { ErrorBanner } from "./LoadingSkeleton";
 import { StateBadge } from "./StateBadge";
 
@@ -34,16 +37,32 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
   selectedTs,
   onClose,
 }) => {
+  const navigate = useNavigate();
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   const [history, setHistory] = useState<CellHistoryResponse | null>(null);
   const [siteIncidents, setSiteIncidents] = useState<SiteIncidentSchema[]>([]);
+  const [sleepingDetail, setSleepingDetail] = useState<SleepingCellDetailResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!cellId) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    const timer = window.setTimeout(() => closeBtnRef.current?.focus(), 30);
+    return () => {
+      window.clearTimeout(timer);
+      previousFocusRef.current?.focus();
+    };
+  }, [cellId]);
 
   useEffect(() => {
     if (!cellId) return;
     const controller = new AbortController();
     setLoading(true);
     setError(null);
+    setSleepingDetail(null);
 
     void (async () => {
       try {
@@ -54,6 +73,15 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
           controller.signal,
         );
         setSiteIncidents(incRes.incidents);
+
+        if (hist.sleeping_windows.length > 0) {
+          try {
+            const sc = await nocApi.getSleepingCellDetail(cellId, controller.signal);
+            setSleepingDetail(sc);
+          } catch {
+            setSleepingDetail(null);
+          }
+        }
       } catch (err) {
         if (err instanceof DOMException && err.name === "AbortError") return;
         setError(err instanceof ApiError ? err.message : "Failed to load cell investigation data.");
@@ -87,7 +115,7 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
       >
         <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h3 className="text-base font-mono font-bold text-slate-100">{cellId}</h3>
               {snapshotCell && <StateBadge state={snapshotCell.state} />}
             </div>
@@ -104,14 +132,49 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
             )}
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             aria-label="Close investigation drawer"
-            className="p-1.5 rounded-md border border-slate-800 text-slate-400 hover:text-slate-100 hover:bg-slate-800"
+            className="p-1.5 rounded-md border border-slate-800 text-slate-400 hover:text-slate-100 hover:bg-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Cross-page Investigation Actions */}
+        {history && (
+          <div className="flex flex-wrap gap-2">
+            {siteIncidents.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  navigate(`/incidents?site=${encodeURIComponent(history.cell.site_id)}`);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-red-500/15 hover:bg-red-500/25 text-red-200 border border-red-500/35"
+              >
+                <AlertOctagon className="w-3.5 h-3.5" />
+                Open Site Incidents ({siteIncidents.length})
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+            )}
+            {(history.sleeping_windows.length > 0 || sleepingDetail) && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  navigate(`/sleeping-cells?cell=${encodeURIComponent(cellId)}`);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-medium bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35"
+              >
+                <Moon className="w-3.5 h-3.5" />
+                Open Sleeping Cell Evidence
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Snapshot KPIs at selected interval */}
         {snapshotCell && (
@@ -148,6 +211,17 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
           </div>
         )}
 
+        {/* Sleeping-cell evidence summary if applicable */}
+        {sleepingDetail && (
+          <div className="rounded-lg bg-amber-950/25 border border-amber-500/35 p-3 text-xs space-y-1">
+            <div className="font-semibold text-amber-300 flex items-center gap-1.5">
+              <Moon className="w-3.5 h-3.5" />
+              Sleeping-Cell Suspect Evidence ({sleepingDetail.qualifying_windows.length} window(s))
+            </div>
+            <p className="text-slate-200 leading-relaxed">{sleepingDetail.suspect.detection_rationale}</p>
+          </div>
+        )}
+
         {error && <ErrorBanner message={error} />}
 
         {loading && !history ? (
@@ -165,13 +239,13 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
                 </span>
                 {history.sleeping_windows.length > 0 && (
                   <span className="text-[11px] text-amber-300">
-                    Shaded = detected sleeping window(s)
+                    Amber = sleeping window(s)
                   </span>
                 )}
               </div>
               <div className="h-44">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={history.points} margin={{ top: 6, right: 10, left: 0, bottom: 0 }}>
+                  <LineChart data={history.points} syncId="cell-drawer" margin={{ top: 6, right: 10, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
                     <XAxis
                       dataKey="ts_utc"
@@ -182,9 +256,14 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
                     />
                     <YAxis stroke="#64748B" tick={{ fontSize: 10, fill: "#94A3B8" }} />
                     <Tooltip
-                      contentStyle={{ backgroundColor: "#0B1120", borderColor: "#334155", fontSize: "11px" }}
-                      labelFormatter={(v: string) => formatUtcShort(v)}
-                      formatter={(val: number) => [`${val.toFixed(2)} MB`, "Traffic"]}
+                      content={
+                        <ChartTooltip
+                          labelFormatter={(v) => formatUtcShort(v)}
+                          valueFormatter={(val) =>
+                            val === null ? ["N/A", "Traffic"] : [`${val.toFixed(2)} MB`, "Traffic"]
+                          }
+                        />
+                      }
                     />
                     {history.sleeping_windows.map((w) => (
                       <ReferenceArea
@@ -192,11 +271,11 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
                         x1={w.start_utc}
                         x2={w.end_utc}
                         fill="#F59E0B"
-                        fillOpacity={0.2}
+                        fillOpacity={0.22}
                       />
                     ))}
                     <ReferenceLine x={selectedTs} stroke="#E2E8F0" strokeDasharray="3 3" />
-                    <Line type="monotone" dataKey="traffic_mb" stroke="#06B6D4" dot={false} strokeWidth={1.7} />
+                    <Line type="monotone" dataKey="traffic_mb" name="Traffic" stroke="#06B6D4" dot={false} strokeWidth={1.7} />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
@@ -209,7 +288,7 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
               </div>
               <div className="h-36">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={history.points} margin={{ top: 6, right: 10, left: 0, bottom: 0 }}>
+                  <LineChart data={history.points} syncId="cell-drawer" margin={{ top: 6, right: 10, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
                     <XAxis
                       dataKey="ts_utc"
@@ -220,12 +299,17 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
                     />
                     <YAxis domain={[0, 310]} stroke="#64748B" tick={{ fontSize: 10, fill: "#94A3B8" }} />
                     <Tooltip
-                      contentStyle={{ backgroundColor: "#0B1120", borderColor: "#334155", fontSize: "11px" }}
-                      labelFormatter={(v: string) => formatUtcShort(v)}
-                      formatter={(val: number) => [`${val} s`, "avail_sec"]}
+                      content={
+                        <ChartTooltip
+                          labelFormatter={(v) => formatUtcShort(v)}
+                          valueFormatter={(val) =>
+                            val === null ? ["N/A", "Availability"] : [`${val} s`, "Availability"]
+                          }
+                        />
+                      }
                     />
                     <ReferenceLine x={selectedTs} stroke="#E2E8F0" strokeDasharray="3 3" />
-                    <Line type="stepAfter" dataKey="avail_sec" stroke="#22C55E" dot={false} strokeWidth={1.6} />
+                    <Line type="stepAfter" dataKey="avail_sec" name="Availability" stroke="#22C55E" dot={false} strokeWidth={1.6} />
                   </LineChart>
                 </ResponsiveContainer>
               </div>
@@ -238,7 +322,7 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
               </div>
               <div className="h-36">
                 <ResponsiveContainer width="100%" height="100%">
-                  <LineChart data={history.points} margin={{ top: 6, right: 10, left: 0, bottom: 0 }}>
+                  <LineChart data={history.points} syncId="cell-drawer" margin={{ top: 6, right: 10, left: 0, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1E293B" />
                     <XAxis
                       dataKey="ts_utc"
@@ -249,10 +333,13 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
                     />
                     <YAxis domain={[0, 100]} stroke="#64748B" tick={{ fontSize: 10, fill: "#94A3B8" }} />
                     <Tooltip
-                      contentStyle={{ backgroundColor: "#0B1120", borderColor: "#334155", fontSize: "11px" }}
-                      labelFormatter={(v: string) => formatUtcShort(v)}
-                      formatter={(val: unknown) =>
-                        typeof val === "number" ? [`${val.toFixed(2)}%`, "PRB"] : ["NULL", "PRB"]
+                      content={
+                        <ChartTooltip
+                          labelFormatter={(v) => formatUtcShort(v)}
+                          valueFormatter={(val) =>
+                            val === null ? ["NULL", "PRB"] : [`${val.toFixed(2)}%`, "PRB"]
+                          }
+                        />
                       }
                     />
                     {history.sleeping_windows.map((w) => (
@@ -261,13 +348,14 @@ export const CellDrawer: React.FC<CellDrawerProps> = ({
                         x1={w.start_utc}
                         x2={w.end_utc}
                         fill="#F59E0B"
-                        fillOpacity={0.2}
+                        fillOpacity={0.22}
                       />
                     ))}
                     <ReferenceLine x={selectedTs} stroke="#E2E8F0" strokeDasharray="3 3" />
                     <Line
                       type="monotone"
                       dataKey="prb_util_pct"
+                      name="PRB"
                       stroke="#38BDF8"
                       dot={false}
                       strokeWidth={1.6}

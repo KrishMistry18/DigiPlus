@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   ChevronLeft,
   ChevronRight,
@@ -6,6 +7,10 @@ import {
   Play,
   RotateCcw,
   Search,
+  SkipBack,
+  SkipForward,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { ApiError, nocApi } from "../api/client";
 import { CellDrawer } from "../components/CellDrawer";
@@ -15,10 +20,12 @@ import { TopologyGrid } from "../components/TopologyGrid";
 import { useNoc } from "../context/NocContext";
 import type {
   CellState,
+  SiteIncidentSchema,
+  SleepingCellCandidateSchema,
   TopologyMetadataResponse,
   TopologySnapshotResponse,
 } from "../types/api";
-import { formatUtcAndIst } from "../utils/format";
+import { formatUtcAndIst, formatUtcShort } from "../utils/format";
 import { CELL_STATE_META, CELL_STATE_ORDER } from "../utils/topology";
 
 const SPEED_OPTIONS = [
@@ -29,22 +36,37 @@ const SPEED_OPTIONS = [
 
 export const CellTopologyPage: React.FC = () => {
   const { refreshTick } = useNoc();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [metadata, setMetadata] = useState<TopologyMetadataResponse | null>(null);
   const [snapshot, setSnapshot] = useState<TopologySnapshotResponse | null>(null);
+  const [incidents, setIncidents] = useState<SiteIncidentSchema[]>([]);
+  const [sleepingRuns, setSleepingRuns] = useState<SleepingCellCandidateSchema[]>([]);
   const [tsIndex, setTsIndex] = useState<number>(0);
 
-  // Filters
-  const [clusterFilter, setClusterFilter] = useState<string>("");
-  const [vendorFilter, setVendorFilter] = useState<string>("");
-  const [siteFilter, setSiteFilter] = useState<string>("");
-  const [stateFilter, setStateFilter] = useState<CellState | "">("");
+  // Filters & Layout Controls (seeded from URL params for cross-page navigation)
+  const [clusterFilter, setClusterFilter] = useState<string>(
+    () => searchParams.get("cluster") ?? "",
+  );
+  const [vendorFilter, setVendorFilter] = useState<string>(
+    () => searchParams.get("vendor") ?? "",
+  );
+  const [siteFilter, setSiteFilter] = useState<string>(
+    () => searchParams.get("site") ?? "",
+  );
+  const [stateFilter, setStateFilter] = useState<CellState | "">(
+    () => (searchParams.get("state") as CellState | null) ?? "",
+  );
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [focusedCluster, setFocusedCluster] = useState<string | null>(null);
+  const [zoomScale, setZoomScale] = useState<number>(1.0);
 
   // Playback & Drawer
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [speedDelayMs, setSpeedDelayMs] = useState<number>(450);
-  const [selectedCellId, setSelectedCellId] = useState<string | null>(null);
+  const [selectedCellId, setSelectedCellId] = useState<string | null>(
+    () => searchParams.get("cell") ?? null,
+  );
 
   const [metaLoading, setMetaLoading] = useState<boolean>(true);
   const [snapError, setSnapError] = useState<string | null>(null);
@@ -57,24 +79,51 @@ export const CellTopologyPage: React.FC = () => {
     setMetaLoading(true);
     setMetaError(null);
     try {
-      const meta = await nocApi.getTopologyMetadata();
+      const [meta, incRes, sleepRes] = await Promise.all([
+        nocApi.getTopologyMetadata(),
+        nocApi.getIncidents(),
+        nocApi.getSleepingCells(),
+      ]);
       setMetadata(meta);
+      setIncidents(incRes.incidents);
+      setSleepingRuns(sleepRes.all_qualifying_runs);
+
+      const urlTs = searchParams.get("ts");
       if (meta.timestamps.length > 0) {
-        const defIdx = meta.default_timestamp_utc
-          ? meta.timestamps.indexOf(meta.default_timestamp_utc)
-          : 0;
-        setTsIndex(defIdx >= 0 ? defIdx : 0);
+        const targetIdx = urlTs
+          ? meta.timestamps.indexOf(urlTs)
+          : meta.default_timestamp_utc
+            ? meta.timestamps.indexOf(meta.default_timestamp_utc)
+            : 0;
+        setTsIndex(targetIdx >= 0 ? targetIdx : 0);
       }
     } catch (err) {
       setMetaError(err instanceof ApiError ? err.message : "Failed to load topology metadata.");
     } finally {
       setMetaLoading(false);
     }
-  }, []);
+  }, [searchParams]);
 
   useEffect(() => {
     void loadMetadata();
-  }, [loadMetadata, refreshTick]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshTick]);
+
+  // Sync URL query params when browser back/forward changes them
+  useEffect(() => {
+    const urlSite = searchParams.get("site") ?? "";
+    const urlCluster = searchParams.get("cluster") ?? "";
+    const urlCell = searchParams.get("cell") ?? null;
+    const urlTs = searchParams.get("ts");
+
+    setSiteFilter(urlSite);
+    setClusterFilter(urlCluster);
+    if (urlCell) setSelectedCellId(urlCell);
+    if (urlTs && metadata) {
+      const idx = metadata.timestamps.indexOf(urlTs);
+      if (idx >= 0) setTsIndex(idx);
+    }
+  }, [searchParams, metadata]);
 
   const currentTs = metadata?.timestamps[tsIndex] ?? null;
 
@@ -111,7 +160,6 @@ export const CellTopologyPage: React.FC = () => {
     [clusterFilter, vendorFilter, siteFilter, stateFilter],
   );
 
-  // Fetch whenever timestamp or backend filters change
   useEffect(() => {
     if (!currentTs) return;
     void fetchSnapshot(currentTs);
@@ -120,7 +168,6 @@ export const CellTopologyPage: React.FC = () => {
     };
   }, [currentTs, fetchSnapshot, refreshTick]);
 
-  // Sequential playback loop: waits for current frame's snapshot before scheduling next tick
   useEffect(() => {
     if (
       !isPlaying ||
@@ -187,9 +234,48 @@ export const CellTopologyPage: React.FC = () => {
     ).sort();
   }, [metadata, clusterFilter]);
 
+  const eventMarkers = useMemo(() => {
+    if (!metadata || metadata.timestamps.length === 0) return [];
+    const total = metadata.timestamps.length - 1;
+    const markers: Array<{
+      id: string;
+      idx: number;
+      pct: number;
+      kind: "unplanned" | "planned" | "sleeping";
+      label: string;
+    }> = [];
+
+    for (const inc of incidents) {
+      const idx = metadata.timestamps.indexOf(inc.start_utc);
+      if (idx >= 0) {
+        markers.push({
+          id: inc.incident_id,
+          idx,
+          pct: (idx / Math.max(1, total)) * 100,
+          kind: inc.classification,
+          label: `${inc.classification.toUpperCase()} Incident ${inc.site_id} @ ${formatUtcShort(inc.start_utc)}`,
+        });
+      }
+    }
+
+    for (const run of sleepingRuns) {
+      if (run.confidence !== "high") continue;
+      const idx = metadata.timestamps.indexOf(run.start_utc);
+      if (idx >= 0) {
+        markers.push({
+          id: `${run.cell_id}-${run.start_utc}`,
+          idx,
+          pct: (idx / Math.max(1, total)) * 100,
+          kind: "sleeping",
+          label: `Sleeping Window ${run.cell_id} @ ${formatUtcShort(run.start_utc)}`,
+        });
+      }
+    }
+    return markers;
+  }, [metadata, incidents, sleepingRuns]);
+
   const selectedSnapshotCell = useMemo(
-    () =>
-      snapshot?.cells.find((c) => c.cell_id === selectedCellId) ?? null,
+    () => snapshot?.cells.find((c) => c.cell_id === selectedCellId) ?? null,
     [snapshot, selectedCellId],
   );
 
@@ -199,6 +285,8 @@ export const CellTopologyPage: React.FC = () => {
     setSiteFilter("");
     setStateFilter("");
     setSearchQuery("");
+    setFocusedCluster(null);
+    setSearchParams({});
   };
 
   if (metaLoading) {
@@ -227,30 +315,59 @@ export const CellTopologyPage: React.FC = () => {
   const tsFormatted = currentTs ? formatUtcAndIst(currentTs) : { utc: "—", ist: "—" };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-slate-100">
             Logical Cell Topology & Historical Playback
           </h2>
           <p className="text-xs text-slate-400">
-            Deterministic Cluster ({metadata.clusters.length}) → Site ({metadata.total_sites}) → Sector Cell ({metadata.total_cells}) grid. No fabricated coordinates.
+            4×2 Cluster overview ({metadata.clusters.length} clusters · {metadata.total_sites} sites · {metadata.total_cells} cells). Click any cluster&apos;s expand icon for labeled sites or click any cell to investigate.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <div className="px-3 py-1.5 rounded-md bg-[#0f172a] border border-cyan-500/35 font-mono text-cyan-200 tabular-nums">
+          <div className="px-2.5 py-1.5 rounded-md bg-[#0f172a] border border-cyan-500/35 font-mono text-cyan-200 tabular-nums">
             {tsFormatted.utc}
           </div>
-          <div className="px-3 py-1.5 rounded-md bg-[#0f172a] border border-slate-800 font-mono text-slate-300 tabular-nums">
+          <div className="px-2.5 py-1.5 rounded-md bg-[#0f172a] border border-slate-800 font-mono text-slate-300 tabular-nums">
             {tsFormatted.ist}
           </div>
         </div>
       </div>
 
-      {/* Playback & Slider Controls */}
-      <section className="rounded-lg bg-[#0f172a] border border-slate-800/90 p-3.5 space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
+      {/* Playback, Event Markers, Zoom & Filters */}
+      <section className="rounded-lg bg-[#0f172a] border border-slate-800/90 p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              setTsIndex(0);
+            }}
+            disabled={tsIndex <= 0}
+            title="Jump to start"
+            aria-label="Jump to start interval"
+            className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40"
+          >
+            <SkipBack className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setIsPlaying(false);
+              setTsIndex((i) => Math.max(0, i - 1));
+            }}
+            disabled={tsIndex <= 0}
+            title="Previous interval"
+            aria-label="Previous 5-minute interval"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+            Prev
+          </button>
+
           <button
             type="button"
             onClick={() => setIsPlaying((p) => !p)}
@@ -264,37 +381,39 @@ export const CellTopologyPage: React.FC = () => {
             type="button"
             onClick={() => {
               setIsPlaying(false);
-              setTsIndex((i) => Math.max(0, i - 1));
+              setTsIndex((i) => Math.min(metadata.timestamps.length - 1, i + 1));
             }}
-            disabled={tsIndex <= 0}
-            aria-label="Previous 5-minute interval"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40"
+            disabled={tsIndex >= metadata.timestamps.length - 1}
+            title="Next interval"
+            aria-label="Next 5-minute interval"
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40"
           >
-            <ChevronLeft className="w-3.5 h-3.5" />
-            Prev
+            Next
+            <ChevronRight className="w-3.5 h-3.5" />
           </button>
 
           <button
             type="button"
             onClick={() => {
               setIsPlaying(false);
-              setTsIndex((i) => Math.min(metadata.timestamps.length - 1, i + 1));
+              setTsIndex(metadata.timestamps.length - 1);
             }}
             disabled={tsIndex >= metadata.timestamps.length - 1}
-            aria-label="Next 5-minute interval"
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40"
+            title="Jump to end"
+            aria-label="Jump to end interval"
+            className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-40"
           >
-            Next
-            <ChevronRight className="w-3.5 h-3.5" />
+            <SkipForward className="w-3.5 h-3.5" />
           </button>
 
+          {/* Speed */}
           <div className="inline-flex items-center rounded-md border border-slate-700 overflow-hidden ml-1">
             {SPEED_OPTIONS.map((opt) => (
               <button
                 key={opt.label}
                 type="button"
                 onClick={() => setSpeedDelayMs(opt.delayMs)}
-                className={`px-2.5 py-1.5 text-xs font-mono transition-colors ${
+                className={`px-2 py-1.5 text-xs font-mono transition-colors ${
                   speedDelayMs === opt.delayMs
                     ? "bg-cyan-500/25 text-cyan-200"
                     : "bg-slate-800/80 text-slate-400 hover:text-slate-200"
@@ -305,9 +424,88 @@ export const CellTopologyPage: React.FC = () => {
             ))}
           </div>
 
-          <span className="text-[11px] font-mono text-slate-400 ml-auto tabular-nums">
-            Interval {tsIndex + 1} / {metadata.timestamps.length}
-          </span>
+          {/* Exact Timestamp Dropdown */}
+          <select
+            value={currentTs ?? ""}
+            aria-label="Jump to exact timestamp"
+            onChange={(e) => {
+              setIsPlaying(false);
+              const idx = metadata.timestamps.indexOf(e.target.value);
+              if (idx >= 0) setTsIndex(idx);
+            }}
+            className="px-2 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs font-mono text-slate-200 focus:outline-none focus:border-cyan-500"
+          >
+            {metadata.timestamps.map((ts) => (
+              <option key={ts} value={ts}>
+                {ts}
+              </option>
+            ))}
+          </select>
+
+          {/* Topology Zoom / Fit Controls */}
+          <div className="inline-flex items-center gap-1 ml-auto">
+            <button
+              type="button"
+              onClick={() => setZoomScale((z) => Math.max(0.85, Number((z - 0.15).toFixed(2))))}
+              title="Zoom out markers"
+              aria-label="Zoom out topology"
+              className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+            >
+              <ZoomOut className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoomScale(1.0);
+                setFocusedCluster(null);
+              }}
+              title="Reset zoom & fit all clusters"
+              className="px-2 py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-xs font-mono text-slate-200"
+            >
+              Fit ({Math.round(zoomScale * 100)}%)
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomScale((z) => Math.min(1.6, Number((z + 0.15).toFixed(2))))}
+              title="Zoom in markers"
+              aria-label="Zoom in topology"
+              className="p-1.5 rounded-md bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200"
+            >
+              <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <span className="text-[11px] font-mono text-slate-400 pl-2 tabular-nums">
+              {tsIndex + 1}/{metadata.timestamps.length}
+            </span>
+          </div>
+        </div>
+
+        {/* Event Markers Track */}
+        <div className="space-y-1">
+          <div className="relative h-3.5 rounded bg-[#0b1120] border border-slate-800/80">
+            {eventMarkers.map((mk) => (
+              <button
+                key={mk.id}
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setTsIndex(mk.idx);
+                }}
+                style={{ left: `${mk.pct}%` }}
+                title={mk.label}
+                aria-label={mk.label}
+                className={`absolute top-0.5 bottom-0.5 w-1.5 -translate-x-1/2 rounded-sm cursor-pointer ${
+                  mk.kind === "unplanned"
+                    ? "bg-red-500/85 hover:bg-red-400"
+                    : mk.kind === "planned"
+                      ? "bg-cyan-400/85 hover:bg-cyan-300"
+                      : "bg-amber-400/90 hover:bg-amber-300"
+                }`}
+              />
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
+            <span>Event markers (click tick to jump): <span className="text-red-300">■ Unplanned</span> · <span className="text-cyan-300">■ Planned</span> · <span className="text-amber-300">■ Sleeping</span></span>
+          </div>
         </div>
 
         <input
@@ -324,7 +522,7 @@ export const CellTopologyPage: React.FC = () => {
         />
 
         {/* Filters & Search */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 pt-1">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 pt-0.5">
           <div className="relative lg:col-span-2">
             <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2.5" />
             <input
@@ -341,8 +539,10 @@ export const CellTopologyPage: React.FC = () => {
             value={clusterFilter}
             aria-label="Filter by cluster"
             onChange={(e) => {
-              setClusterFilter(e.target.value);
+              const val = e.target.value;
+              setClusterFilter(val);
               setSiteFilter("");
+              if (val) setFocusedCluster(val);
             }}
             className="px-2.5 py-1.5 rounded-md bg-[#0b1120] border border-slate-700 text-xs text-slate-200 focus:outline-none focus:border-cyan-500"
           >
@@ -464,8 +664,10 @@ export const CellTopologyPage: React.FC = () => {
         <TopologyGrid
           allCells={metadata.cells}
           visibleCells={visibleCells}
-          clusterBoxes={metadata.cluster_boxes}
           selectedCellId={selectedCellId}
+          focusedCluster={focusedCluster}
+          zoomScale={zoomScale}
+          onToggleFocusCluster={(cl) => setFocusedCluster(cl)}
           onSelectCell={(cid) => setSelectedCellId(cid)}
         />
       )}

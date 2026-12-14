@@ -50,14 +50,14 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   return (
     <div className="min-h-screen bg-[#080d18] text-slate-100 flex">
-      {/* Desktop / Tablet Sidebar */}
+      {/* Desktop / Tablet Persistent Sidebar */}
       <aside
-        className={`hidden md:flex flex-col shrink-0 bg-[#0b1120] border-r border-slate-800/80 transition-[width] duration-200 ${
+        className={`hidden md:flex flex-col shrink-0 sticky top-0 h-screen overflow-y-auto bg-[#0b1120] border-r border-slate-800/80 transition-[width] duration-200 ${
           collapsed ? "w-16" : "w-60"
         }`}
         aria-label="Primary navigation"
       >
-        <div className="h-14 px-3 border-b border-slate-800/80 flex items-center justify-between gap-2">
+        <div className="h-14 px-3 border-b border-slate-800/80 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2.5 overflow-hidden">
             <div className="w-8 h-8 rounded-md bg-cyan-500/15 border border-cyan-500/40 flex items-center justify-center shrink-0">
               <Radio className="w-4 h-4 text-cyan-400" />
@@ -77,7 +77,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             type="button"
             onClick={() => setCollapsed((c) => !c)}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-            className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 transition-colors"
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            className="p-1 rounded text-slate-400 hover:text-slate-100 hover:bg-slate-800/70 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
           >
             {collapsed ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
           </button>
@@ -90,25 +91,31 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               to={to}
               end={to === "/"}
               title={collapsed ? label : undefined}
+              aria-label={label}
               className={({ isActive }) =>
-                `flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition-colors ${
+                `group relative flex items-center gap-2.5 px-2.5 py-2 rounded-md text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400 ${
                   isActive
                     ? "bg-cyan-500/15 text-cyan-300 border border-cyan-500/30"
-                    : "text-slate-400 hover:text-slate-100 hover:bg-slate-800/60 border border-transparent"
+                    : "text-slate-300 hover:text-slate-100 hover:bg-slate-800/60 border border-transparent"
                 }`
               }
             >
               <Icon className="w-4 h-4 shrink-0" />
               {!collapsed && <span className="truncate">{label}</span>}
+              {collapsed && (
+                <span className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity fixed left-16 ml-2 z-50 px-2 py-1 rounded bg-[#0f172a] border border-slate-700 text-[11px] text-slate-100 whitespace-nowrap shadow-lg">
+                  {label}
+                </span>
+              )}
             </NavLink>
           ))}
         </nav>
 
         {!collapsed && (
-          <div className="p-3 border-t border-slate-800/80 text-[11px] text-slate-400 space-y-1">
-            <div className="font-medium text-slate-300">Scope</div>
-            <div>48h Historical KPI Audit</div>
-            <div className="tabular-nums">
+          <div className="p-3 border-t border-slate-800/80 text-[11px] text-slate-400 space-y-1 shrink-0">
+            <div className="font-medium text-slate-300">Audit Scope</div>
+            <div>48h Historical Dataset</div>
+            <div className="tabular-nums text-slate-300">
               {overview ? `${formatNumber(overview.registered_cells)} cells · ${formatNumber(overview.total_sites)} sites` : "Awaiting API"}
             </div>
           </div>
@@ -201,6 +208,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
             <div className="flex items-center gap-2.5 shrink-0">
               <div
+                title="Backend REST API status (historical SQLite snapshot)"
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border ${
                   apiConnected
                     ? "bg-emerald-500/10 border-emerald-500/35 text-emerald-300"
@@ -214,8 +222,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 />
                 <span>{apiStatusLabel}</span>
                 {health && apiConnected && (
-                  <span className="text-slate-400 font-mono text-[11px] hidden sm:inline">
-                    · {formatNumber(health.clean_readings)} rows
+                  <span className="text-slate-300 font-mono text-[11px] hidden sm:inline">
+                    · {formatNumber(health.clean_readings)} archived rows
                   </span>
                 )}
               </div>
@@ -224,7 +232,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 type="button"
                 onClick={refreshAll}
                 disabled={loading}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors disabled:opacity-60"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 transition-colors disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
                 <span>Refresh</span>
