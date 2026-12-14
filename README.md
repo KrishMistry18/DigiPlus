@@ -166,8 +166,9 @@ Latest verified output (`Overall Verification: PASS`, 12/12 checks):
 
 ## 9. Test Results
 
-- **Pytest Suite (`python -m pytest -v`):** `19 passed` across ingestion/deduplication (`5`), traffic (`2`), incidents (`3`), PRB/sleeping cells (`3`), dashboard state/filters (`4`), and independent verification exit codes (`2`).
+- **Pytest Suite (`python -m pytest -v`):** `25 passed` across ingestion/deduplication (`5`), traffic (`2`), incidents (`3`), PRB/sleeping cells (`3`), dashboard state/filters (`4`), independent verification exit codes (`2`), and FastAPI backend endpoints/validation (`6`).
 - **Dashboard Smoke Verification (`streamlit.testing.v1.AppTest`):** Verified all 5 views (`Network Overview`, `Cell Topology`, `Incident Explorer`, `Sleeping Cell Analysis`, `Pipeline Health`) and interactive filters render with `0` exceptions and `0` errors.
+- **Live FastAPI Verification (`uvicorn backend.main:app`):** Verified all 14 REST endpoints (`HTTP 200`) and invalid timestamp / unknown cell error responses (`HTTP 400` / `HTTP 404`) against `night_shift.db`.
 
 ---
 
@@ -196,12 +197,38 @@ python -m scripts.verify_independent
 # 5. Generate local visual analytics charts (requires matplotlib)
 python -m scripts.generate_docs_charts
 
-# 6. Launch the interactive NOC console
+# 6. Launch the FastAPI REST backend (Swagger UI at http://127.0.0.1:8000/docs)
+python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
+
+# 7. Launch the Streamlit fallback NOC console
 python -m streamlit run app.py
 
-# 7. Run complete test suite (explicitly use python -m pytest on Windows)
+# 8. Run complete test suite (explicitly use python -m pytest on Windows)
 python -m pytest -v
 ```
+
+### FastAPI Backend & REST Endpoints
+
+- **Swagger UI:** `http://127.0.0.1:8000/docs` (ReDoc: `http://127.0.0.1:8000/redoc`)
+- **Configuration:** `NIGHT_SHIFT_DB_PATH` (default `night_shift.db`), `NIGHT_SHIFT_CORS_ORIGINS` (defaults to local Vite/React ports `5173`, `3000`, `4173`).
+- **Architecture:** Uses read-only SQLite URI connections (`?mode=ro`), reuses `src/` analytics/dashboard modules without duplicating logic, auto-invalidates cache on DB/WAL updates, and never streams the full raw KPI table.
+
+| Endpoint | Description | Key Query Parameters |
+|---|---|---|
+| `GET /api/health` | Service & SQLite DB readiness | — |
+| `GET /api/overview` | Global 48h KPI summary (`A1`–`A5`) | — |
+| `GET /api/traffic/hourly` | 48-hour traffic & mean PRB series | `start_utc`, `end_utc` |
+| `GET /api/traffic/daily` | Day-1 vs Day-2 traffic totals | — |
+| `GET /api/prb/vendors` | Normalized PRB stats by vendor | — |
+| `GET /api/sites/top` | Top sites by traffic volume | `limit`, `cluster`, `vendor` |
+| `GET /api/topology` | Logical grid metadata & 576 timestamps | — |
+| `GET /api/topology/snapshot` | Point-in-time 6-state snapshot | `ts`, `cluster`, `vendor`, `site`, `state` |
+| `GET /api/cells/{cell_id}/history` | Single-cell 48h series (`<= 576` pts) | `start_utc`, `end_utc` |
+| `GET /api/incidents` | Merged site outages & constituent runs | `classification`, `cluster`, `site`, `start_utc`, `end_utc`, `min_duration`, `max_duration` |
+| `GET /api/maintenance` | UTC-normalized maintenance windows | `site_id` |
+| `GET /api/sleeping-cells` | Sleeping suspects & qualifying runs | `confidence` |
+| `GET /api/sleeping-cells/{cell_id}` | Aligned Day-1 vs Day-2 evidence | — |
+| `GET /api/pipeline/health` | Ingestion telemetry & completeness | — |
 
 ---
 
@@ -214,7 +241,14 @@ python -m pytest -v
 │   └── config.toml                 # Dark NOC Streamlit theme
 ├── README.md                       # Handover technical report
 ├── requirements.txt                # Runtime & test dependencies
-├── app.py                          # Streamlit NOC console entry point
+├── app.py                          # Streamlit fallback NOC console entry point
+├── backend/
+│   ├── __init__.py
+│   ├── config.py                   # DB path & CORS settings
+│   ├── schemas.py                  # Pydantic v2 response models
+│   ├── services.py                 # Read-only SQLite + cache-invalidated analytics adapter
+│   ├── routes.py                   # 14 REST endpoints & query validation
+│   └── main.py                     # FastAPI app factory & startup cache warm-up
 ├── src/
 │   ├── __init__.py
 │   ├── config.py                   # Modular paths, thresholds, vendor PRB scales
@@ -236,7 +270,8 @@ python -m pytest -v
     ├── test_incidents.py
     ├── test_analytics_and_sleeping.py
     ├── test_dashboard_data.py
-    └── test_verify_independent.py
+    ├── test_verify_independent.py
+    └── test_api.py
 ```
 
 ---
